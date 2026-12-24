@@ -39,3 +39,50 @@ def test_docx_parser_splits_numbered_sections_and_preserves_tables(tmp_path: Pat
     cells = ["".join(cell.itertext()).strip() for cell in root.findall(".//tables/table/row/cell")]
     assert "Продавец: ООО «Поставщик»" in cells
     assert "ИНН 0987654321" in cells
+
+
+def _parsed_dates(tmp_path, lines):
+    path = tmp_path / "dates.docx"
+    doc = Document()
+    for line in lines:
+        doc.add_paragraph(line)
+    doc.save(path)
+    root = ET.fromstring(DocumentParser().parse(str(path)))
+    return {element.tag: element.text for element in root.findall("./terms/dates/*")}
+
+
+def test_unsigned_addendum_has_document_date_not_signature_date(tmp_path):
+    dates = _parsed_dates(tmp_path, [
+        "ПРОЕКТ ДОПОЛНИТЕЛЬНОГО СОГЛАШЕНИЯ № 2 от 20.12.2026",
+        "К договору поставки № Т-01 от 01.12.2026.",
+        "Статус: не подписано ни одной стороной.",
+        "Предлагаемый срок оплаты: 45 календарных дней.",
+    ])
+    assert dates == {"document_date": "20.12.2026"}
+
+
+def test_explicit_signature_declaration_is_not_verified_signature(tmp_path):
+    dates = _parsed_dates(tmp_path, [
+        "ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 1 от 10.12.2026",
+        "Статус: подписано обеими сторонами 11.12.2026.",
+        "Срок оплаты: 30 календарных дней.",
+    ])
+    assert dates == {
+        "document_date": "10.12.2026",
+        "declared_signature_date": "11.12.2026",
+    }
+
+
+def test_due_date_and_future_signing_are_not_signature_evidence(tmp_path):
+    dates = _parsed_dates(tmp_path, [
+        "ДОГОВОР ПОСТАВКИ № 1",
+        "Товар поставляется до 15.12.2026.",
+        "Договор должен быть подписан обеими сторонами 20.12.2026.",
+    ])
+    assert dates == {}
+
+
+def test_date_parser_uses_new_cache_namespace(tmp_path):
+    path = tmp_path / "sample.txt"
+    path.write_text("Договор", encoding="utf-8")
+    assert DocumentParser()._file_cache_key(str(path)).startswith("xml_cache:v2:")

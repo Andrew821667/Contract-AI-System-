@@ -168,6 +168,8 @@ class LLMGateway:
     def _generate_cache_key(self, prompt: str, system_prompt: Optional[str], temperature: float, max_tokens: int, response_format: str) -> str:
         """Генерирует хэш-ключ для кэширования"""
         cache_string = f"{self.provider}:{self.model}:{prompt}:{system_prompt}:{temperature}:{max_tokens}:{response_format}"
+        if self.is_local_provider():
+            cache_string = f"ollama:no-thinking:v2:{cache_string}"
         return hashlib.sha256(cache_string.encode('utf-8')).hexdigest()
 
     def _get_from_cache(self, cache_key: str, db_session=None) -> Optional[str]:
@@ -347,6 +349,12 @@ class LLMGateway:
             # No rate limiting
             response = self._make_api_call(prompt, system_prompt, temperature, max_tokens, **kwargs)
 
+        if self.is_local_provider():
+            if self._last_finish_reason == "length":
+                raise LLMOutputTruncated(max_tokens)
+            if not isinstance(response, str) or not response.strip():
+                raise ValueError("Локальная LLM вернула пустой ответ")
+
         # Парсинг JSON если требуется (applies to both rate-limited and non-rate-limited paths)
         if response_format == "json":
             truncated = self._last_finish_reason == "length"
@@ -517,6 +525,10 @@ class LLMGateway:
                 "timeout": timeout,
                 **openai_compatible_model_options(model),
             }
+            if self.provider == "ollama":
+                # Ollama считает reasoning в max_tokens. Отключаем по умолчанию,
+                # чтобы токены оставались для ответа, а не скрытого рассуждения.
+                params["extra_body"] = {**params.get("extra_body", {}), "reasoning_effort": "none"}
             if not is_reasoning_model(model):
                 params["temperature"] = temperature
             response = self._client.chat.completions.create(**params)
