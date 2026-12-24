@@ -107,3 +107,33 @@ def test_ollama_openai_compatible_calls_use_local_timeout():
 
     assert result == "ok"
     assert completions.kwargs["timeout"] == settings.llm_local_timeout
+
+    assert completions.kwargs["extra_body"]["reasoning_effort"] == "none"
+
+
+def _local_gateway(monkeypatch, response, finish_reason):
+    gw = LLMGateway(provider="ollama", model="qwen3.6-main:q2xl")
+    gw.use_rate_limiter = False
+
+    def fake_call(*args, **kwargs):
+        gw._last_finish_reason = finish_reason
+        return response
+
+    monkeypatch.setattr(gw, "_make_api_call", fake_call)
+    return gw
+
+
+@pytest.mark.parametrize("response", [None, "", "  "])
+@pytest.mark.parametrize("response_format", ["text", "json"])
+def test_ollama_empty_answer_is_an_error(monkeypatch, response, response_format):
+    gw = _local_gateway(monkeypatch, response, "stop")
+    with pytest.raises(ValueError, match="пустой ответ"):
+        gw.call("Тест", response_format=response_format, retry_attempts=1)
+
+
+def test_ollama_reasoning_exhausted_budget_is_truncation(monkeypatch):
+    from src.services.llm_gateway import LLMOutputTruncated
+    gw = _local_gateway(monkeypatch, "", "length")
+    with pytest.raises(LLMOutputTruncated) as exc:
+        gw.call("Тест", max_tokens=2500, retry_attempts=1)
+    assert exc.value.max_tokens == 2500

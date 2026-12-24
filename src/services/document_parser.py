@@ -61,7 +61,7 @@ class DocumentParser:
             with open(file_path, 'rb') as f:
                 for chunk in iter(lambda: f.read(8192), b''):
                     h.update(chunk)
-            return f"xml_cache:{h.hexdigest()}"
+            return f"xml_cache:v2:{h.hexdigest()}"
         except (OSError, IOError):
             return None
 
@@ -699,13 +699,47 @@ class DocumentParser:
             except Exception as e:
                 logger.warning(f"Failed to parse financial amount: {e}")
 
-        # Ищем даты (формат ДД.ММ.ГГГГ)
-        date_pattern = r'(\d{2}\.\d{2}\.\d{4})'
-        dates = re.findall(date_pattern, text_to_search)
-        if dates:
-            # Берём первые найденные даты как дату договора
-            if len(dates) >= 1:
-                terms["dates"]["signature_date"] = dates[0]
+        # Дата на документе не подтверждает его подписание. Извлекаем
+        # только явно названную дату документа и отдельно заявление о подписи.
+        lines = [line.strip() for section in sections for line in (
+            [section.get("title", "")] + section.get("paragraphs", [])
+        ) if line and line.strip()]
+        date = r"(\d{2}\.\d{2}\.\d{4})"
+        heading = (r"^(?:проект\s+)?(?:договора?|дополнительн(?:ое|ого)\s+"
+                   r"соглашени[ея]|соглашени[ея])\b")
+        date_label = r"^дата\s+(?:документа|договора|соглашения)\s*[:–—-]?\s*"
+        for line in lines:
+            match = re.search(date_label + date, line, re.I)
+            if not match and re.match(heading, line, re.I):
+                match = re.search(r"\bот\s+" + date, line, re.I)
+            if match:
+                try:
+                    datetime.strptime(match.group(1), "%d.%m.%Y")
+                except ValueError:
+                    continue
+                terms["dates"]["document_date"] = match.group(1)
+                break
+
+        unsigned = any(re.search(
+            r"^проект\s+(?:договора|договор|дополнительного\s+соглашения|"
+            r"дополнительное\s+соглашение|соглашение)\b|\bне\s+подписан\w*\b",
+            line, re.I,
+        ) for line in lines)
+        if not unsigned:
+            for line in lines:
+                match = re.search(
+                    r"(?:^дата\s+подписания\s*[:–—-]\s*|"
+                    r"(?:^|:\s*)подписан(?:о|а)?\s+обеими\s+сторонами\s+)" + date,
+                    line, re.I,
+                )
+                if match:
+                    try:
+                        datetime.strptime(match.group(1), "%d.%m.%Y")
+                    except ValueError:
+                        continue
+                    # Текст документа — заявление, а не проверенная подпись.
+                    terms["dates"]["declared_signature_date"] = match.group(1)
+                    break
 
         return terms
 
