@@ -6,6 +6,7 @@
 
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { toast } from 'react-hot-toast';
+import type { EffectiveTermsRequest, EffectiveTermsResult } from './effectiveTerms';
 
 // Types — re-exported from api.types.ts for backward compatibility
 export * from './api.types';
@@ -900,6 +901,13 @@ class APIClient {
   async getContractRelated(contractId: string): Promise<ContractRelatedBundle> {
     const response = await this.client.get<ContractRelatedBundle>(
       `/api/v1/contracts/${contractId}/related`
+    );
+    return response.data;
+  }
+
+  async getEffectiveTerms(contractId: string, data: EffectiveTermsRequest): Promise<EffectiveTermsResult> {
+    const response = await this.client.post<EffectiveTermsResult>(
+      `/api/v1/contracts/${contractId}/effective-terms`, data
     );
     return response.data;
   }
