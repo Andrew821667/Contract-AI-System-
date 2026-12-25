@@ -130,8 +130,10 @@ class APIClient {
       async (error: AxiosError) => {
         const originalRequest = error.config as any;
 
-        // Handle 401 errors (token expired)
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        const authEndpoint = ['/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/auth/logout']
+          .includes(originalRequest?.url?.split('?')[0] || '');
+        // A rejected login or refresh must not recursively trigger token refresh.
+        if (error.response?.status === 401 && originalRequest && !authEndpoint && !originalRequest._retry) {
           originalRequest._retry = true;
 
           // Try to refresh token
