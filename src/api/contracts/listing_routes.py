@@ -630,6 +630,7 @@ async def download_contract(
             path=contract.file_path,
             filename=contract.file_name,
             media_type='application/octet-stream',
+            headers={'Cache-Control': 'private, no-store'},
         )
 
     except HTTPException:

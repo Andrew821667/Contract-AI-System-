@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from src.api.dependencies import get_current_user
+from src.api.v2.dependencies import verify_org_membership
 from src.models.database import get_db
 from src.models.auth_models import User
 from src.models.repositories import TemplateRepository
@@ -26,12 +27,25 @@ from src.core.templates.clause_policy_service import ClausePolicyService
 router = APIRouter(tags=["Template Governance"])
 
 
-def _check_template_access(template_id: str, current_user: User, db: Session):
+def _check_template_access(template_id: str, current_user: User, db: Session, *, write: bool = False):
     template = TemplateRepository(
         db, current_user.id, current_user.role == "admin"
     ).get_by_id(template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    # Shared templates are readable, but only the platform admin can change them.
+    if write and current_user.role != "admin" and template.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Template write permission required")
+
+
+def _check_policy_access(org_id: str | None, user: User, db: Session, *, write: bool = False):
+    if org_id is None:
+        if write and user.role != "admin":
+            raise HTTPException(status_code=403, detail="Platform admin required")
+        return
+    membership = verify_org_membership(org_id, user, db)
+    if write and user.role != "admin" and membership.functional_role not in ("owner", "org_admin"):
+        raise HTTPException(status_code=403, detail="Organization admin required")
 
 
 # ────────────────────────────────────────────────
@@ -63,7 +77,7 @@ async def create_template_version(
     current_user: User = Depends(get_current_user),
 ):
     """Создать новую версию шаблона (статус: draft)."""
-    _check_template_access(template_id, current_user, db)
+    _check_template_access(template_id, current_user, db, write=True)
     svc = TemplateGovernanceService(db)
     version = svc.create_version(
         template_id=template_id,
@@ -87,7 +101,7 @@ async def activate_template_version(
     version = db.query(TemplateVersion).filter(TemplateVersion.id == version_id).first()
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
-    _check_template_access(version.template_id, current_user, db)
+    _check_template_access(version.template_id, current_user, db, write=True)
     svc = TemplateGovernanceService(db)
     version = svc.activate_version(version_id)
     if not version:
@@ -124,13 +138,16 @@ async def list_clause_policies(
     current_user: User = Depends(get_current_user),
 ):
     """Список политик клауз (опциональная фильтрация по org_id и статусу)."""
+    _check_policy_access(org_id, current_user, db)
     query = db.query(ClausePolicy)
-    if org_id:
+    if org_id is not None:
         from sqlalchemy import or_
         query = query.filter(or_(
             ClausePolicy.org_id == org_id,
             ClausePolicy.org_id.is_(None),
         ))
+    elif current_user.role != "admin":
+        query = query.filter(ClausePolicy.org_id.is_(None))
     if status_filter:
         query = query.filter(ClausePolicy.status == status_filter)
     policies = query.order_by(ClausePolicy.clause_type).all()
@@ -144,6 +161,7 @@ async def create_clause_policy(
     current_user: User = Depends(get_current_user),
 ):
     """Создать политику клаузы."""
+    _check_policy_access(body.org_id, current_user, db, write=True)
     policy = ClausePolicy(
         org_id=body.org_id,
         clause_type=body.clause_type,
@@ -165,6 +183,7 @@ async def check_clause_allowed(
     current_user: User = Depends(get_current_user),
 ):
     """Проверить, разрешена ли клауза для организации."""
+    _check_policy_access(org_id, current_user, db)
     svc = ClausePolicyService(db)
     allowed = svc.is_clause_allowed(org_id, clause_type)
     policy = svc.get_policy(org_id, clause_type)
@@ -182,6 +201,7 @@ async def list_prohibited_clauses(
     current_user: User = Depends(get_current_user),
 ):
     """Список запрещённых клауз для организации."""
+    _check_policy_access(org_id, current_user, db)
     svc = ClausePolicyService(db)
     prohibited = svc.get_prohibited_clauses(org_id)
     return [ClausePolicyRead.model_validate(p) for p in prohibited]
