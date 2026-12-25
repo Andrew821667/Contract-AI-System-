@@ -242,7 +242,8 @@ class DisagreementService:
 
         return objections
 
-    def _save_to_docx(self, protocol: DisagreementProtocol, file_path: str):
+    @staticmethod
+    def _save_to_docx(protocol: DisagreementProtocol, file_path, *, draft: bool = False):
         """Сохраняет протокол разногласий в DOCX (таблица)."""
         from docx import Document
         from docx.shared import Pt, RGBColor, Inches, Cm
@@ -250,6 +251,13 @@ class DisagreementService:
         from docx.enum.table import WD_TABLE_ALIGNMENT
 
         doc = Document()
+        if draft:
+            from docx.enum.section import WD_ORIENT
+            section = doc.sections[0]
+            section.orientation = WD_ORIENT.LANDSCAPE
+            section.page_width = Cm(29.7)
+            section.page_height = Cm(21)
+            section.left_margin = section.right_margin = Cm(1.5)
 
         # Шрифт
         style = doc.styles["Normal"]
@@ -257,7 +265,7 @@ class DisagreementService:
         style.font.size = Pt(11)
 
         # Заголовок
-        title = doc.add_heading("ПРОТОКОЛ РАЗНОГЛАСИЙ", level=1)
+        title = doc.add_heading("ПРОЕКТ ПРОТОКОЛА РАЗНОГЛАСИЙ" if draft else "ПРОТОКОЛ РАЗНОГЛАСИЙ", level=1)
         title.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
         # Метаданные
@@ -271,6 +279,8 @@ class DisagreementService:
         p_date.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         p_date.add_run(f"Дата: {protocol.date}")
 
+        if draft:
+            doc.add_paragraph("Проект для проверки и согласования. Не подписан и не направлен контрагенту.")
         doc.add_paragraph()
 
         # Сводка
@@ -287,7 +297,7 @@ class DisagreementService:
             f"{count} {priority_labels.get(p, p)}"
             for p, count in sorted(priority_counts.items(), key=lambda x: ["critical", "high", "medium", "low"].index(x[0]) if x[0] in ["critical", "high", "medium", "low"] else 99)
         )
-        if counts_str:
+        if counts_str and not draft:
             doc.add_paragraph(f"Приоритет: {counts_str}")
 
         doc.add_paragraph()
@@ -300,9 +310,20 @@ class DisagreementService:
 
         # Заголовки таблицы
         headers = ["№ п/п", "Пункт договора", "Замечание", "Правовое обоснование", "Предлагаемая формулировка"]
+        widths = None
+        if draft:
+            from docx.oxml import OxmlElement
+            headers[1] = "Пункт и исходная редакция"
+            widths = [Cm(1.2), Cm(8.1), Cm(4.6), Cm(4.4), Cm(8.0)]
+            table.autofit = False
+            for col, width in zip(table.columns, widths):
+                col.width = width
+            table.rows[0]._tr.get_or_add_trPr().append(OxmlElement('w:tblHeader'))
         for i, header in enumerate(headers):
             cell = table.rows[0].cells[i]
             cell.text = header
+            if widths:
+                cell.width = widths[i]
             for paragraph in cell.paragraphs:
                 for run in paragraph.runs:
                     run.bold = True
@@ -318,6 +339,9 @@ class DisagreementService:
 
         for i, obj in enumerate(protocol.objections, 1):
             row = table.add_row()
+            if widths:
+                for cell, width in zip(row.cells, widths):
+                    cell.width = width
 
             # Номер
             row.cells[0].text = str(i)
@@ -326,7 +350,9 @@ class DisagreementService:
             section_text = obj.section_number
             if obj.section_title:
                 section_text += f"\n{obj.section_title}"
-            row.cells[1].text = section_text
+            if draft and obj.original_text:
+                section_text += f"\n\n{obj.original_text}"
+            row.cells[1].text = section_text.strip() if draft else section_text
 
             # Замечание + риски
             issue_text = obj.issue_description
@@ -344,7 +370,7 @@ class DisagreementService:
             row.cells[4].text = obj.proposed_formulation
 
             # Цвет приоритета для первого столбца
-            color = priority_colors.get(obj.priority)
+            color = priority_colors.get(obj.priority) if not draft else None
             if color:
                 for paragraph in row.cells[0].paragraphs:
                     for run in paragraph.runs:
@@ -359,7 +385,7 @@ class DisagreementService:
         doc.add_paragraph("[Дата]")
 
         doc.save(file_path)
-        logger.info(f"Протокол DOCX сохранён: {file_path}")
+        logger.info("Проект протокола DOCX подготовлен" if draft else f"Протокол DOCX сохранён: {file_path}")
 
     def _save_to_json(self, protocol: DisagreementProtocol, file_path: str):
         """Сохраняет протокол в JSON."""

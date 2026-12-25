@@ -10,6 +10,7 @@ import type { EffectiveTermsRequest, EffectiveTermsResult } from './effectiveTer
 import type { AnalysisEvidenceReport } from './analysisEvidenceTypes';
 import type { ContractObligation, DueObligationList, ObligationConfirm, ObligationList,
   ObligationSuggestions, ObligationUpdate } from './obligations.types';
+import type { MatrixDraft, MatrixView } from './negotiationMatrixTypes';
 
 // Types — re-exported from api.types.ts for backward compatibility
 export * from './api.types';
@@ -1194,6 +1195,23 @@ class APIClient {
   }
 
   // ==================== Negotiations (v2) ====================
+
+  async getNegotiationMatrix(documentId: string): Promise<MatrixView> {
+    const response = await this.client.get<MatrixView>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}`);
+    return response.data;
+  }
+
+  async saveNegotiationMatrix(documentId: string, draft: MatrixDraft): Promise<MatrixDraft> {
+    const response = await this.client.put<MatrixDraft>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}`, draft);
+    return response.data;
+  }
+
+  async exportNegotiationMatrix(documentId: string, draft: MatrixDraft): Promise<Blob> {
+    const response = await this.client.post<Blob>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}/export`, draft, {
+      responseType: 'blob',
+    });
+    return response.data;
+  }
 
   async startNegotiation(data: {
     document_id: string;

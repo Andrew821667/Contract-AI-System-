@@ -7,7 +7,8 @@ API v2 — Negotiations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import StreamingResponse
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ from src.api.v2.dependencies import (
 from src.models.database import get_db
 from src.models.auth_models import User
 from src.core.negotiation.models import Negotiation
+from src.core.negotiation.matrix import DRAFT_STATUS, MatrixDraft, NegotiationMatrix
 from src.core.negotiation.schemas import (
     NegotiationStartRequest,
     NegotiationStartResponse,
@@ -35,6 +37,13 @@ from src.core.negotiation.schemas import (
 from src.core.negotiation.service import NegotiationService
 
 router = APIRouter(prefix="/negotiations", tags=["Negotiations"])
+
+
+def _wizard_negotiation(negotiation_id, user, db, ctx):
+    obj = verify_negotiation_ownership(negotiation_id, user, db, ctx)
+    if obj.status == DRAFT_STATUS:
+        raise HTTPException(404, "Запрашиваемые переговоры не найдены")
+    return obj
 
 
 def _get_negotiation_service(db: Session, request: Request) -> NegotiationService:
@@ -110,7 +119,7 @@ async def generate_objections(
     Генерирует AI-возражения для указанного процесса переговоров.
     """
     # IDOR fix: проверяем ownership переговоров
-    verify_negotiation_ownership(body.negotiation_id, current_user, db, ctx)
+    _wizard_negotiation(body.negotiation_id, current_user, db, ctx)
 
     svc = _get_negotiation_service(db, request)
 
@@ -143,7 +152,7 @@ async def select_objections(
     Выбирает возражения для включения в протокол переговоров.
     """
     # IDOR fix: проверяем ownership
-    verify_negotiation_ownership(body.negotiation_id, current_user, db, ctx)
+    _wizard_negotiation(body.negotiation_id, current_user, db, ctx)
 
     svc = _get_negotiation_service(db, request)
     result = await svc.select_objections(body, user_id=current_user.id)
@@ -169,7 +178,7 @@ async def prepare_position(
     Подготавливает переговорную позицию на основе выбранных возражений.
     """
     # IDOR fix: проверяем ownership
-    verify_negotiation_ownership(body.negotiation_id, current_user, db, ctx)
+    _wizard_negotiation(body.negotiation_id, current_user, db, ctx)
 
     svc = _get_negotiation_service(db, request)
 
@@ -200,7 +209,7 @@ async def get_negotiation(
     Возвращает полную информацию о процессе переговоров.
     """
     # IDOR fix: проверяем ownership
-    negotiation = verify_negotiation_ownership(negotiation_id, current_user, db, ctx)
+    negotiation = _wizard_negotiation(negotiation_id, current_user, db, ctx)
 
     return {
         "id": negotiation.id,
@@ -214,3 +223,48 @@ async def get_negotiation(
         "created_at": negotiation.created_at.isoformat() if negotiation.created_at else None,
         "updated_at": negotiation.updated_at.isoformat() if negotiation.updated_at else None,
     }
+
+
+# Matrix uses the existing completed analysis and negotiation record; no LLM call.
+@router.get("/matrix/{document_id}", summary="Матрица переговоров")
+def get_matrix(
+    document_id: str,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    ctx: OrganizationContext | None = Depends(get_org_context),
+):
+    contract = verify_document_access(document_id, current_user, db, ctx)
+    response.headers["Cache-Control"] = "no-store"
+    return NegotiationMatrix(db, contract, current_user).view()
+
+
+@router.put("/matrix/{document_id}", summary="Сохранить черновик стратегии")
+def save_matrix(
+    document_id: str,
+    body: MatrixDraft,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    ctx: OrganizationContext | None = Depends(get_org_context),
+):
+    contract = verify_document_access(document_id, current_user, db, ctx)
+    response.headers["Cache-Control"] = "no-store"
+    return NegotiationMatrix(db, contract, current_user).save(body)
+
+
+@router.post("/matrix/{document_id}/export", summary="Скачать проект протокола разногласий")
+def export_matrix(
+    document_id: str,
+    body: MatrixDraft,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    ctx: OrganizationContext | None = Depends(get_org_context),
+):
+    contract = verify_document_access(document_id, current_user, db, ctx)
+    buf = NegotiationMatrix(db, contract, current_user).export(body)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": 'attachment; filename="disagreement-draft.docx"', "Cache-Control": "no-store"},
+    )

@@ -6,12 +6,13 @@ import { motion } from 'framer-motion'
 import { useAuthGuard } from '@/hooks/useAuthGuard'
 import AppLayout from '@/components/AppLayout'
 import NegotiationWizard from '@/components/negotiations/NegotiationWizard'
+import NegotiationMatrix from '@/components/negotiations/NegotiationMatrix'
 import CommentThread from '@/components/negotiations/CommentThread'
 import { useNegotiation } from '@/hooks/useNegotiation'
 import { useVersionHistory, useCompareVersions } from '@/hooks/useVersionIntelligence'
 import type { VersionHistoryItem, VersionCompareResult } from '@/services/api'
 
-type Tab = 'negotiate' | 'comments' | 'versions'
+type Tab = 'negotiate' | 'matrix' | 'comments' | 'versions'
 
 export default function NegotiationsPageWrapper() {
   return (
@@ -26,6 +27,7 @@ function NegotiationsPage() {
   const searchParams = useSearchParams()
   const [documentId, setDocumentId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<Tab>('negotiate')
+  const [matrixOpened, setMatrixOpened] = useState(false)
   const [negotiationId, setNegotiationId] = useState<string | null>(null)
   const [comparison, setComparison] = useState<VersionCompareResult | null>(null)
   const [fromVersion, setFromVersion] = useState<string>('')
@@ -53,6 +55,11 @@ function NegotiationsPage() {
   if (!isReady) return null
 
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
+    {
+      key: 'matrix',
+      label: 'Матрица переговоров',
+      icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 5h16v14H4zM4 10h16M9 10v9M15 10v9" /></svg>,
+    },
     {
       key: 'negotiate',
       label: 'Переговоры',
@@ -103,12 +110,12 @@ function NegotiationsPage() {
         {documentId && (
           <>
             {/* Tabs */}
-            <div className="flex gap-1 mb-6 bg-gray-100 dark:bg-dark-800 rounded-xl p-1">
+            <div className="flex gap-1 mb-6 overflow-x-auto bg-gray-100 dark:bg-dark-800 rounded-xl p-1">
               {tabs.map((tab) => (
                 <button
                   key={tab.key}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                  onClick={() => { setActiveTab(tab.key); if (tab.key === 'matrix') setMatrixOpened(true) }}
+                  className={`flex-1 shrink-0 whitespace-nowrap flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${
                     activeTab === tab.key
                       ? 'bg-white dark:bg-dark-700 text-gray-800 dark:text-gray-200 shadow-sm'
                       : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
@@ -127,6 +134,8 @@ function NegotiationsPage() {
                 onComplete={setNegotiationId}
               />
             )}
+
+            {matrixOpened && <div hidden={activeTab !== 'matrix'}><NegotiationMatrix key={documentId} documentId={documentId} /></div>}
 
             {activeTab === 'comments' && (
               <CommentThread documentId={documentId} />
