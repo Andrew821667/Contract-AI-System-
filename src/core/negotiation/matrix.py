@@ -95,6 +95,8 @@ def _source_for_risk(root, risk: ContractRisk) -> tuple[str, str, str]:
                 elem = nodes[idx - 1]
                 title = (elem.findtext('title') or '').strip()
                 text = '\n'.join(''.join(p.itertext()) for p in elem.findall('./content/paragraph')).strip()
+                if not text:
+                    text = title  # Same heading-only source as analysis evidence.
                 if text:
                     return title or f'Раздел {idx}', text, 'located'
         elif table:

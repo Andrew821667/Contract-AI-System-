@@ -192,3 +192,16 @@ async def test_auth_required(register):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get(f"{PREFIX}/{contract.id}/obligations")).status_code == 401
         assert (await client.get(f"{PREFIX}/obligations/due")).status_code == 401
+
+
+def test_numbered_heading_duty_preserved_but_section_label_ignored():
+    xml = '''<contract><clauses>
+    <clause><title>1. Обязанности сторон</title><content/></clause>
+    <clause><title>2. Покупатель обязан перечислить аванс до 31.12.2026.</title>
+    <content><paragraph>Порядок расчёта указан в приложении.</paragraph></content></clause>
+    </clauses></contract>'''
+    data = extract_candidates(xml)
+    assert len(data['candidates']) == 1
+    row = data['candidates'][0]
+    assert row['source_anchor'] == '/contract/clauses/clause[2]/title'
+    assert row['party'] == 'Покупатель' and row['due_date'] == '2026-12-31'

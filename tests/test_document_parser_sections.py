@@ -85,4 +85,35 @@ def test_due_date_and_future_signing_are_not_signature_evidence(tmp_path):
 def test_date_parser_uses_new_cache_namespace(tmp_path):
     path = tmp_path / "sample.txt"
     path.write_text("Договор", encoding="utf-8")
-    assert DocumentParser()._file_cache_key(str(path)).startswith("xml_cache:v2:")
+    assert DocumentParser()._file_cache_key(str(path)).startswith("xml_cache:v3:")
+
+
+def test_plain_text_preserves_short_legal_conditions(tmp_path):
+    path = tmp_path / 'short_conditions.txt'
+    path.write_text('1. Срок оплаты\n30 дней.\n2. Размер штрафа\n100 %\n3. Условие\nНе ранее.\n', encoding='utf-8')
+    parser = DocumentParser()
+    parser._redis = None
+    root = ET.fromstring(parser.parse(str(path)))
+    clauses = root.findall('./clauses/clause')
+    assert [c.findtext('./content/paragraph') for c in clauses] == ['30 дней.', '100 %', 'Не ранее.']
+
+
+def test_pdf_preserves_short_legal_conditions(tmp_path):
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / 'short_conditions.pdf'
+    pdf = Canvas(str(path))
+    page = pdf.beginText(40, 750)
+    for line in (
+        'Supply agreement. The parties confirm the following terms of payment and liability.',
+        'This synthetic document contains short terms on separate lines.',
+        '1. Payment', '30 days.', '2. Penalty', '100 %', '3. Condition', 'Not before',
+    ):
+        page.textLine(line)
+    pdf.drawText(page)
+    pdf.save()
+    parser = DocumentParser()
+    parser._redis = None
+    root = ET.fromstring(parser.parse(str(path)))
+    clauses = root.findall('./clauses/clause')
+    assert [c.findtext('./content/paragraph') for c in clauses[1:]] == ['30 days.', '100 %', 'Not before']

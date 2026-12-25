@@ -61,7 +61,7 @@ class DocumentParser:
             with open(file_path, 'rb') as f:
                 for chunk in iter(lambda: f.read(8192), b''):
                     h.update(chunk)
-            return f"xml_cache:v2:{h.hexdigest()}"
+            return f"xml_cache:v3:{h.hexdigest()}"
         except (OSError, IOError):
             return None
 
@@ -576,8 +576,8 @@ class DocumentParser:
                         "type": "preamble",
                         "paragraphs": []
                     }
-                if len(line) > 10:  # Игнорируем очень короткие строки
-                    current_section["paragraphs"].append(line)
+                # Даже короткая строка может содержать срок, сумму или запрет.
+                current_section["paragraphs"].append(line)
 
         # Последняя секция
         if current_section:
