@@ -4,11 +4,11 @@ const backendUrl = process.env.BACKEND_URL || 'http://localhost:8000'
 
 const nextConfig = {
   reactStrictMode: true,
-  swcMinify: true,
   skipTrailingSlashRedirect: true,
 
   // Enable standalone output for Docker
   output: 'standalone',
+  outputFileTracingRoot: __dirname,
 
   // API proxy
   async rewrites() {
