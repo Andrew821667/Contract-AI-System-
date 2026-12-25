@@ -6,6 +6,7 @@ import os
 import json
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
@@ -137,23 +138,34 @@ class QuickExportAgent(BaseAgent):
         allow_lossy_conversion: bool,
     ) -> str:
         """Export contract to specific format"""
+        # Unique private directory for each artifact: concurrent exports must never
+        # overwrite one another, even for equal filenames or repeated same-user requests.
+        extensions = {
+            'docx': self._export_docx,
+            'pdf': self._export_pdf,
+            'txt': self._export_txt,
+            'json': self._export_json,
+            'xml': self._export_xml,
+        }
+        if format not in extensions:
+            raise ValueError(f"Unsupported format: {format}")
+
+        private_dir = Path(tempfile.mkdtemp(prefix="export-", dir=self.export_dir))
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         safe_stem = Path(contract.file_name or f"contract_{contract.id}").stem
-        safe_stem = safe_stem.replace('/', '_').replace('\\', '_')
-        base_name = f"{safe_stem}_{timestamp}"
-
-        if format == 'docx':
-            return self._export_docx(contract, base_name, include_analysis, allow_lossy_conversion)
-        elif format == 'pdf':
-            return self._export_pdf(contract, base_name, include_analysis, allow_lossy_conversion)
-        elif format == 'txt':
-            return self._export_txt(contract, base_name, include_analysis)
-        elif format == 'json':
-            return self._export_json(contract, base_name, include_analysis)
-        elif format == 'xml':
-            return self._export_xml(contract, base_name, include_analysis)
-        else:
-            raise ValueError(f"Unsupported format: {format}")
+        safe_stem = safe_stem.replace('/', '_').replace('\\', '_')[:64]
+        base_name = str(Path(private_dir.name) / f"{safe_stem}_{timestamp}")
+        try:
+            if format in ('docx', 'pdf'):
+                output = extensions[format](contract, base_name, include_analysis, allow_lossy_conversion)
+            else:
+                output = extensions[format](contract, base_name, include_analysis)
+            # copy2 inherits source permissions; restrict final file before publishing its path.
+            os.chmod(output, 0o600)
+            return output
+        except BaseException:
+            shutil.rmtree(private_dir, ignore_errors=True)
+            raise
 
     def _export_docx(
         self,

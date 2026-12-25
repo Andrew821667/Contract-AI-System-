@@ -4,7 +4,7 @@ Contract Export Routes
 """
 from io import BytesIO
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from loguru import logger
@@ -30,6 +30,21 @@ _MEDIA_TYPES = {
     'json': 'application/json',
     'xml': 'application/xml',
 }
+
+
+class PrivateExportResponse(FileResponse):
+    """Delete streamed artifacts after successful send or interrupted client connection."""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            path = Path(self.path)
+            try:
+                path.unlink(missing_ok=True)
+                path.parent.rmdir()
+            except OSError:
+                logger.warning("Could not clean up streamed export artifact")
 
 
 def _ensure_contract_access(contract: Contract, current_user: User) -> None:
@@ -82,6 +97,7 @@ def _run_single_export(
 @router.post("/export")
 async def export_contract(
     request_data: ExportRequest,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -98,6 +114,7 @@ async def export_contract(
 
     **Returns:** Download links for requested formats
     """
+    response.headers["Cache-Control"] = "private, no-store"
     try:
         # Ownership check
         contract = db.query(Contract).filter(Contract.id == request_data.contract_id).first()
@@ -176,10 +193,11 @@ async def download_exported_contract(
         )
 
         download_name = f"{Path(contract.file_name or contract_id).stem}.{format}"
-        return FileResponse(
+        return PrivateExportResponse(
             path=file_path,
             media_type=_MEDIA_TYPES.get(format, 'application/octet-stream'),
             filename=download_name,
+            headers={"Cache-Control": "private, no-store"},
         )
     except HTTPException:
         raise
@@ -222,7 +240,8 @@ async def export_annotated_docx(
             BytesIO(docx_bytes),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={
-                "Content-Disposition": f'attachment; filename="annotated_{contract.file_name or contract_id}.docx"'
+                "Content-Disposition": f'attachment; filename="annotated_{contract.file_name or contract_id}.docx"',
+                "Cache-Control": "private, no-store"
             }
         )
     except Exception as e:
