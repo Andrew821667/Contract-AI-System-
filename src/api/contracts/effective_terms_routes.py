@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -107,8 +108,9 @@ def _parse(doc, parser):
     try:
         path = Path(doc.file_path)
         return parser.parse(str(path)) if path.is_file() else None
-    except Exception:
-        # Do not expose paths/errors or fall back to the truncated parsed_text.
+    except Exception as exc:
+        # Log the failure type, not a document path, content or parser error text.
+        logger.warning("Effective-terms document parsing failed: {}", type(exc).__name__)
         return None
 
 
