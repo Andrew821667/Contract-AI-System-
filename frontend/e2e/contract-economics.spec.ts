@@ -3,7 +3,9 @@ import { mockAuth, mockApiRoute } from './helpers'
 
 test('unauthenticated calculator redirects to login', async ({ page }) => {
   await page.goto('/contracts/economics')
-  await expect(page).toHaveURL(/\/login\?redirect=%2Fcontracts%2Feconomics/)
+  await expect(page).toHaveURL(/\/#login$/)
+  await expect(page.getByRole('heading', { name: 'Вход в систему' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Экономика договора' })).toHaveCount(0)
 })
 
 test('economics calculations are local and handle invalid and changed inputs', async ({ page }) => {
