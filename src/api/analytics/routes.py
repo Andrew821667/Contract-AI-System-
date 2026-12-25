@@ -14,8 +14,7 @@ Endpoints:
 Author: AI Contract System
 """
 
-import time
-from typing import Optional, Any
+from typing import Optional
 from datetime import datetime
 from fastapi import APIRouter, Depends, Query, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -26,31 +25,6 @@ from src.models.database import get_db
 from src.models.auth_models import User
 from src.api.dependencies import get_current_user
 from sqlalchemy.orm import Session
-
-
-# ── Analytics cache (5 min TTL) ──────────────────────────────────────────
-# Dashboard queries are expensive (multiple aggregations). Cache per user+period.
-_ANALYTICS_CACHE_TTL = 300  # 5 minutes
-_analytics_cache: dict[str, tuple[Any, float]] = {}  # key → (data, expires_at)
-_ANALYTICS_CACHE_MAX = 64
-
-
-def _analytics_cache_get(key: str) -> Any | None:
-    entry = _analytics_cache.get(key)
-    if entry and entry[1] > time.time():
-        return entry[0]
-    _analytics_cache.pop(key, None)
-    return None
-
-
-def _analytics_cache_set(key: str, data: Any) -> None:
-    if len(_analytics_cache) >= _ANALYTICS_CACHE_MAX:
-        # Evict expired
-        now = time.time()
-        expired = [k for k, v in _analytics_cache.items() if v[1] <= now]
-        for k in expired:
-            del _analytics_cache[k]
-    _analytics_cache[key] = (data, time.time() + _ANALYTICS_CACHE_TTL)
 
 
 # Router
@@ -87,7 +61,7 @@ class TrackMetricRequest(BaseModel):
 
 class ExportRequest(BaseModel):
     """Export analytics report request"""
-    format: str = Field(default='json')
+    format: str = Field(default='json', pattern='^(json|csv|pdf)$')
     period_days: int = Field(default=30, ge=1, le=365)
     user_id: Optional[str] = None
 
@@ -114,21 +88,9 @@ async def get_dashboard(
 
     **Access:** Requires authentication
     """
-    # Check cache (5 min TTL per user+period)
-    cache_key = f"dashboard:{current_user.id}:{period_days}"
-    cached = _analytics_cache_get(cache_key)
-    if cached:
-        return cached
-
+    # Recalculate from current owners; a cached result can outlive reassignment/deletion.
     analytics = get_analytics_service(db)
-
-    dashboard_data = analytics.get_dashboard_summary(
-        user_id=current_user.id,
-        period_days=period_days
-    )
-
-    _analytics_cache_set(cache_key, dashboard_data)
-    return dashboard_data
+    return analytics.get_dashboard_summary(user_id=current_user.id, period_days=period_days)
 
 
 @router.get("/risks/trends")
@@ -249,11 +211,15 @@ async def export_analytics(
                 detail=f"Failed to generate {request.format.upper()} report"
             )
 
-        # Return file for download
+        # FileResponse runs the background task after streaming the private file.
+        background_tasks.add_task(os.unlink, filepath)
+        media_types = {'json': 'application/json', 'csv': 'text/csv', 'pdf': 'application/pdf'}
         return FileResponse(
             path=filepath,
-            filename=os.path.basename(filepath),
-            media_type=f"application/{request.format}"
+            filename=f"analytics_report.{request.format}",
+            media_type=media_types[request.format],
+            headers={"Cache-Control": "no-store"},
+            background=background_tasks,
         )
 
     except Exception as e:
@@ -280,7 +246,8 @@ async def track_metric(
         name=request.name,
         value=request.value,
         unit=request.unit,
-        metric_type=request.metric_type
+        metric_type=request.metric_type,
+        user_id=current_user.id,
     )
 
     return {
@@ -343,7 +310,7 @@ async def get_personal_stats(
     from src.models.database import Contract
     from src.models.analyzer_models import ContractRisk
 
-    contract_owner_filter = Contract.assigned_to == current_user.id
+    contract_owner_filter = (Contract.assigned_to == current_user.id) & (Contract.status != "deleted")
 
     # Contracts total
     total_contracts = db.query(func.count(Contract.id)).filter(
@@ -402,15 +369,18 @@ async def get_group_stats(
 
     Доступна только участникам организации.
     """
-    from src.core.identity_org.models import OrganizationMembership
+    from src.core.identity_org.models import Organization, OrganizationMembership
     from src.models.database import Contract
     from src.models.analyzer_models import ContractRisk
 
     # Verify membership
-    membership = db.query(OrganizationMembership).filter(
+    membership = db.query(OrganizationMembership).join(
+        Organization, Organization.id == OrganizationMembership.org_id
+    ).filter(
+        Organization.active.is_(True),
         OrganizationMembership.user_id == current_user.id,
         OrganizationMembership.org_id == org_id,
-        OrganizationMembership.active == True
+        OrganizationMembership.active.is_(True)
     ).first()
 
     if not membership:
@@ -420,28 +390,29 @@ async def get_group_stats(
     member_ids = [
         m.user_id for m in db.query(OrganizationMembership.user_id).filter(
             OrganizationMembership.org_id == org_id,
-            OrganizationMembership.active == True
+            OrganizationMembership.active.is_(True)
         ).all()
     ]
 
-    # Contracts total for org
-    total_contracts = db.query(func.count(Contract.id)).filter(
-        Contract.assigned_to.in_(member_ids)
-    ).scalar() or 0
+    org_contracts = (
+        Contract.organization_id == org_id,
+        Contract.assigned_to.in_(member_ids),
+        Contract.status != "deleted",
+    )
+    # Contracts total for org (membership alone does not grant access to personal files).
+    total_contracts = db.query(func.count(Contract.id)).filter(*org_contracts).scalar() or 0
 
     # This month
     month_start = datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month_contracts = db.query(func.count(Contract.id)).filter(
-        Contract.assigned_to.in_(member_ids),
+        *org_contracts,
         Contract.created_at >= month_start
     ).scalar() or 0
 
     # Risks total
     total_risks = db.query(func.count(ContractRisk.id)).join(
         Contract, Contract.id == ContractRisk.contract_id
-    ).filter(
-        Contract.assigned_to.in_(member_ids)
-    ).scalar() or 0
+    ).filter(*org_contracts).scalar() or 0
 
     # Per-member stats
     per_member = []
@@ -450,7 +421,7 @@ async def get_group_stats(
         if not member_user:
             continue
         count = db.query(func.count(Contract.id)).filter(
-            Contract.assigned_to == mid
+            *org_contracts, Contract.assigned_to == mid
         ).scalar() or 0
         per_member.append({
             "user_id": mid,

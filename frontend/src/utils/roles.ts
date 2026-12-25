@@ -29,7 +29,7 @@ export const rolePermissions: Record<UserRole, RolePermissions> = {
     contractLimitPeriod: 'day',
     exportFormats: ['docx', 'pdf', 'json'],
     features: [
-      'Анализ договоров (безлимит)',
+      'Анализ договоров',
       'Генерация договоров',
       'Сравнение версий',
       'Протоколы разногласий',
@@ -37,7 +37,7 @@ export const rolePermissions: Record<UserRole, RolePermissions> = {
       'Аналитика и метрики',
       'Редактирование шаблонов',
       'Экспорт в DOCX/PDF/JSON',
-      'Audit logs',
+      'Журнал действий',
     ]
   },
   senior_lawyer: {
@@ -53,7 +53,7 @@ export const rolePermissions: Record<UserRole, RolePermissions> = {
     contractLimitPeriod: 'day',
     exportFormats: ['docx', 'pdf', 'json'],
     features: [
-      'Анализ договоров (100/день)',
+      'Анализ договоров',
       'Генерация договоров',
       'Сравнение версий',
       'Протоколы разногласий',
@@ -76,9 +76,9 @@ export const rolePermissions: Record<UserRole, RolePermissions> = {
     contractLimitPeriod: 'day',
     exportFormats: ['docx', 'pdf'],
     features: [
-      'Анализ договоров (50/день)',
+      'Анализ договоров',
       'Генерация из шаблонов',
-      'Сравнение версий (10/день)',
+      'Сравнение версий',
       'Базовая аналитика',
       'Экспорт в DOCX/PDF',
       'Просмотр истории',
@@ -97,7 +97,7 @@ export const rolePermissions: Record<UserRole, RolePermissions> = {
     contractLimitPeriod: 'day',
     exportFormats: ['pdf'],
     features: [
-      'Анализ договоров (10/день)',
+      'Анализ договоров',
       'Просмотр результатов',
       'Экспорт в PDF',
       'Базовая информация',

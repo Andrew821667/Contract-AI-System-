@@ -93,16 +93,7 @@ class TestAnalyticsService:
         trends = analytics._calculate_risk_trends(start_date, end_date, user_id=None)
 
         assert isinstance(trends, list)
-        assert len(trends) > 0
-
-        for trend in trends:
-            assert isinstance(trend, RiskTrend)
-            assert trend.critical_count >= 0
-            assert trend.high_count >= 0
-            assert trend.medium_count >= 0
-            assert trend.low_count >= 0
-            assert trend.total_contracts >= 0
-            assert trend.average_risk_score >= 0
+        assert trends == []  # No session: do not fabricate zero-valued trend buckets.
 
     def test_cost_analysis_calculation(self, analytics):
         """Test cost analysis calculation"""
@@ -112,12 +103,12 @@ class TestAnalyticsService:
         costs = analytics._calculate_cost_analysis(start_date, end_date, user_id=None)
 
         assert isinstance(costs, CostAnalysis)
-        assert costs.total_cost_usd >= 0
-        assert costs.llm_calls >= 0
-        assert costs.tokens_used >= 0
-        assert costs.cost_per_contract >= 0
-        assert costs.ml_prediction_savings >= 0
-        assert costs.estimated_monthly_cost >= 0
+        assert costs.total_cost_usd is None
+        assert costs.llm_calls is None
+        assert costs.tokens_used is None
+        assert costs.cost_per_contract is None
+        assert costs.ml_prediction_savings is None
+        assert costs.estimated_monthly_cost is None
 
     def test_productivity_metrics_calculation(self, analytics):
         """Test productivity metrics calculation"""
@@ -129,11 +120,11 @@ class TestAnalyticsService:
         )
 
         assert isinstance(productivity, ProductivityMetrics)
-        assert productivity.contracts_analyzed >= 0
-        assert productivity.total_time_saved_hours >= 0
-        assert productivity.average_analysis_time_seconds >= 0
-        assert productivity.automated_tasks >= 0
-        assert productivity.roi_multiplier >= 0
+        assert productivity.contracts_analyzed is None
+        assert productivity.total_time_saved_hours is None
+        assert productivity.average_analysis_time_seconds is None
+        assert productivity.automated_tasks is None
+        assert productivity.roi_multiplier is None
 
     def test_top_risks_retrieval(self, analytics):
         """Test getting top risks"""
@@ -164,16 +155,7 @@ class TestAnalyticsService:
         )
 
         assert isinstance(distribution, list)
-        assert len(distribution) > 0
-
-        total_percentage = sum(d.percentage for d in distribution)
-        assert abs(total_percentage - 100.0) < 1.0  # Should sum to ~100%
-
-        for dist in distribution:
-            assert isinstance(dist, RiskDistribution)
-            assert dist.count >= 0
-            assert 0 <= dist.percentage <= 100
-            assert dist.average_severity >= 0
+        assert distribution == []  # No invented categories or equal percentages.
 
     def test_recommendations_generation(self, analytics):
         """Test generation of recommendations"""
@@ -257,6 +239,7 @@ class TestReportExport:
     def test_export_json_report(self, analytics, tmp_path, monkeypatch):
         """Export into a clean directory, without mocking directory creation."""
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
         filepath = analytics.export_analytics_report(format='json', period_days=30)
         with open(filepath, encoding='utf-8') as f:
             report = json.load(f)
@@ -264,6 +247,7 @@ class TestReportExport:
 
     def test_export_csv_report(self, analytics, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
         filepath = analytics.export_analytics_report(format='csv', period_days=30)
         with open(filepath, encoding='utf-8') as f:
             assert f.readline().strip() == 'Metric,Value,Unit,Trend,Trend %'
@@ -300,16 +284,16 @@ class TestEdgeCases:
 
     def test_dashboard_with_no_data(self, analytics):
         """Test dashboard generation with no actual data"""
-        # Uses mock data, should still work
         dashboard = analytics.get_dashboard_summary()
-        assert dashboard is not None
+        assert dashboard['headline_metrics']['total_contracts']['value'] is None
+        assert dashboard['headline_metrics']['total_contracts']['basis'] == 'unavailable'
 
     def test_user_filtering(self, analytics):
         """Test user-specific filtering"""
         dashboard1 = analytics.get_dashboard_summary(user_id='user1')
         dashboard2 = analytics.get_dashboard_summary(user_id='user2')
 
-        # Should both work (even if returning same mock data currently)
+        # No session: both callers have unavailable data, not a synthetic dataset.
         assert dashboard1 is not None
         assert dashboard2 is not None
 
@@ -326,21 +310,16 @@ class TestROICalculation:
         dashboard = analytics.get_dashboard_summary(period_days=30)
         productivity = dashboard['productivity']
 
-        # ROI should be positive
-        assert productivity['roi_multiplier'] >= 0
+        # ROI is unknown without measured labor and expenditure.
+        assert productivity['roi_multiplier'] is None
 
     def test_cost_savings_calculation(self, analytics):
         """Test cost savings from ML predictor"""
         dashboard = analytics.get_dashboard_summary(period_days=30)
         costs = dashboard['cost_analysis']
 
-        # ML savings should be >= 0
-        assert costs['ml_prediction_savings'] >= 0
-
-        # Savings should be reasonable percentage of total cost
-        if costs['total_cost_usd'] > 0:
-            savings_ratio = costs['ml_prediction_savings'] / costs['total_cost_usd']
-            assert 0 <= savings_ratio <= 1.5  # Up to 150% (if ML used heavily)
+        assert costs['ml_prediction_savings'] is None
+        assert costs['total_cost_usd'] is None
 
 
 class TestTrendAnalysis:
@@ -357,7 +336,7 @@ class TestTrendAnalysis:
 
         for metric in headline.values():
             if 'trend' in metric:
-                assert metric['trend'] in ['up', 'down', 'stable']
+                assert metric['trend'] is None  # No database, no trend evidence.
 
     def test_trend_percentage_calculation(self, analytics):
         """Test trend percentage is reasonable"""
@@ -385,9 +364,8 @@ class TestSingletonPattern:
         """Test singleton with different DB sessions"""
         service1 = get_analytics_service(db_session=None)
         service2 = get_analytics_service(db_session='mock_session')
-
-        # Current implementation returns same instance
-        # regardless of db_session (after first call)
+        assert service1 is not service2
+        assert service2.db_session == 'mock_session'
 
 
 class TestDataConsistency:
@@ -457,6 +435,7 @@ class TestAnalyticsIntegration:
         # 4. Export report
         try:
             filepath = analytics.export_analytics_report(format='json')
+            os.unlink(filepath)
             # Should succeed
         except Exception:
             pass  # May fail due to file system restrictions in tests

@@ -14,9 +14,10 @@ import { useNotifications } from '@/hooks/useNotifications'
 interface AppLayoutProps {
   children: React.ReactNode
   title?: string
+  userOverride?: User | null
 }
 
-export default function AppLayout({ children, title }: AppLayoutProps) {
+export default function AppLayout({ children, title, userOverride }: AppLayoutProps) {
   const router = useRouter()
   const notif = useNotifications()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -30,10 +31,14 @@ export default function AppLayout({ children, title }: AppLayoutProps) {
   }, [router])
 
   // Fetch current user
-  const { data: user, isLoading } = useQuery<User>({
-    queryKey: ['currentUser'],
+  const ownerId = useAuthStore(state => state.user?.id)
+  const { data: queriedUser, isLoading } = useQuery<User>({
+    queryKey: ['currentUser', ownerId],
     queryFn: () => api.getCurrentUser(),
+    enabled: userOverride === undefined && Boolean(ownerId),
   })
+  const candidate = userOverride === undefined ? queriedUser : userOverride
+  const user = candidate && candidate.id === ownerId ? candidate : null
 
   const handleLogout = async () => {
     await api.logout()
