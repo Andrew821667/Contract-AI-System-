@@ -13,6 +13,7 @@ import Modal from '@/components/ui/Modal'
 import api, { DigitalContract, VerificationResult, RiskPredictionResponse, ContractVersionInfo, CompareChange, CompareResult } from '@/services/api'
 import RelatedDocumentsSection from '@/components/RelatedDocumentsSection'
 import AnalysisEvidenceSection from '@/components/AnalysisEvidenceSection'
+import ContractObligationsSection from '@/components/ContractObligationsSection'
 import { useAnalysisWebSocket, WSMessage } from '@/hooks/useAnalysisWebSocket'
 import { useAuthGuard } from '@/hooks/useAuthGuard'
 import { useAuthStore } from '@/stores/authStore'
@@ -650,6 +651,8 @@ export default function ContractDetailPage() {
             <RelatedDocumentsSection contractId={contractId} />
           </motion.div>
         )}
+
+        {contract && <ContractObligationsSection key={`${currentUser?.id || ''}:${contractId}`} contractId={contractId} />}
 
         {(contract?.status === 'analyzing' || contract?.status === 'parsing' || analysisJustStarted) && (
           <motion.div

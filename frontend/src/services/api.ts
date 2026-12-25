@@ -8,6 +8,8 @@ import axios, { AxiosInstance, AxiosError } from 'axios';
 import { toast } from 'react-hot-toast';
 import type { EffectiveTermsRequest, EffectiveTermsResult } from './effectiveTerms';
 import type { AnalysisEvidenceReport } from './analysisEvidenceTypes';
+import type { ContractObligation, DueObligationList, ObligationConfirm, ObligationList,
+  ObligationSuggestions, ObligationUpdate } from './obligations.types';
 
 // Types — re-exported from api.types.ts for backward compatibility
 export * from './api.types';
@@ -504,6 +506,26 @@ class APIClient {
       { params: { analysis_id: analysisId } }
     );
     return response.data;
+  }
+
+  async listContractObligations(contractId: string): Promise<ObligationList> {
+    return (await this.client.get<ObligationList>(`/api/v1/contracts/${contractId}/obligations`)).data;
+  }
+
+  async suggestContractObligations(contractId: string): Promise<ObligationSuggestions> {
+    return (await this.client.post<ObligationSuggestions>(`/api/v1/contracts/${contractId}/obligations/extract`)).data;
+  }
+
+  async confirmContractObligation(contractId: string, data: ObligationConfirm): Promise<ContractObligation> {
+    return (await this.client.post<ContractObligation>(`/api/v1/contracts/${contractId}/obligations`, data)).data;
+  }
+
+  async updateContractObligation(contractId: string, id: string, data: ObligationUpdate): Promise<ContractObligation> {
+    return (await this.client.patch<ContractObligation>(`/api/v1/contracts/${contractId}/obligations/${id}`, data)).data;
+  }
+
+  async listDueObligations(offset = 0): Promise<DueObligationList> {
+    return (await this.client.get<DueObligationList>('/api/v1/contracts/obligations/due', { params: { offset } })).data;
   }
 
   async setRecommendationDecision(

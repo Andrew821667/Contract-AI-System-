@@ -22,6 +22,7 @@ from .template_routes import router as template_router
 from .relations_routes import router as relations_router
 from .effective_terms_routes import router as effective_terms_router
 from .evidence_routes import router as evidence_router
+from .obligation_routes import router as obligation_router
 
 
 # Build combined router by including sub-routers
@@ -39,6 +40,7 @@ router.include_router(template_router)
 router.include_router(relations_router)
 router.include_router(effective_terms_router)
 router.include_router(evidence_router)
+router.include_router(obligation_router)
 
 # listing_router has a GET "" endpoint — register its routes directly
 for route in listing_router.routes:
