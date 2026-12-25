@@ -7,6 +7,7 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { toast } from 'react-hot-toast';
 import type { EffectiveTermsRequest, EffectiveTermsResult } from './effectiveTerms';
+import type { AnalysisEvidenceReport } from './analysisEvidenceTypes';
 
 // Types — re-exported from api.types.ts for backward compatibility
 export * from './api.types';
@@ -494,6 +495,14 @@ class APIClient {
 
   async getContract(contractId: string): Promise<any> {
     const response = await this.client.get(`/api/v1/contracts/${contractId}`);
+    return response.data;
+  }
+
+  async getAnalysisEvidence(contractId: string, analysisId: string): Promise<AnalysisEvidenceReport> {
+    const response = await this.client.get<AnalysisEvidenceReport>(
+      `/api/v1/contracts/${contractId}/analysis-evidence`,
+      { params: { analysis_id: analysisId } }
+    );
     return response.data;
   }
 

@@ -12,6 +12,7 @@ import Badge from '@/components/ui/Badge'
 import Modal from '@/components/ui/Modal'
 import api, { DigitalContract, VerificationResult, RiskPredictionResponse, ContractVersionInfo, CompareChange, CompareResult } from '@/services/api'
 import RelatedDocumentsSection from '@/components/RelatedDocumentsSection'
+import AnalysisEvidenceSection from '@/components/AnalysisEvidenceSection'
 import { useAnalysisWebSocket, WSMessage } from '@/hooks/useAnalysisWebSocket'
 import { useAuthGuard } from '@/hooks/useAuthGuard'
 import { useAuthStore } from '@/stores/authStore'
@@ -697,6 +698,7 @@ export default function ContractDetailPage() {
 
         {analysis && contract?.status === 'completed' && (
           <>
+            {analysis.id && <AnalysisEvidenceSection contractId={contractId} analysisId={analysis.id} />}
             {(analysisContext.analysis_perspective || analysisContext.analysis_date) && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
