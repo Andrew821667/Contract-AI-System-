@@ -103,6 +103,12 @@ def extract_candidates(xml: str) -> dict:
     passages = []
     for clause in root.findall(".//clauses/clause"):
         title = clause.findtext("title", default="").strip()
+        # Нумерованные условия и изменения могут целиком стать заголовком DOCX.
+        heading = clause.find("title")
+        if heading is not None and OBLIGATION.search(title) and (
+            PARTY.search(title) or FIXED.search(title) or RELATIVE.search(title) or CONDITIONAL.search(title)
+        ):
+            passages.append((tree.getpath(heading), title, title))
         for paragraph in clause.findall("./content/paragraph"):
             text = "".join(paragraph.itertext()).strip()
             if text:
