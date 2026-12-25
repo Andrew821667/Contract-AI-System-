@@ -208,9 +208,10 @@ class RiskAnalyzer:
 
         char_limit = self.MAX_LOCAL_BATCH_CHARS if is_local_provider else self.MAX_PROMPT_CHARS
         max_clauses_per_batch = max(1, min(batch_size, 20))
+        fragments, ranges = self._split_long_clauses(clauses, char_limit)
         batches = []
         batch, size, index = [], 0, 0
-        for clause in clauses:
+        for clause in fragments:
             chars = len(clause.get('text', '')) + len(clause.get('title', '')) + 80
             if chars > char_limit:
                 raise IncompleteClauseAnalysis(
@@ -249,8 +250,8 @@ class RiskAnalyzer:
                 completed_batches += 1
                 if progress_callback:
                     progress_callback(completed_batches, len(batches))
-            self._raise_if_analysis_incomplete(all_analyses, len(clauses), is_local_provider)
-            return all_analyses
+            self._raise_if_analysis_incomplete(all_analyses, len(fragments), is_local_provider)
+            return self._combine_fragments(clauses, ranges, all_analyses)
 
         all_analyses = self._analyze_batches_parallel(
             batches,
@@ -267,8 +268,75 @@ class RiskAnalyzer:
             ),
             progress_callback=progress_callback,
         )
-        self._raise_if_analysis_incomplete(all_analyses, len(clauses), is_local_provider)
-        return all_analyses
+        self._raise_if_analysis_incomplete(all_analyses, len(fragments), is_local_provider)
+        return self._combine_fragments(clauses, ranges, all_analyses)
+
+    @staticmethod
+    def _split_long_clauses(clauses, char_limit):
+        """Split long sections with overlap, retaining their original source IDs."""
+        fragments, ranges = [], []
+        for clause in clauses:
+            text = clause.get('text', '')
+            title = clause.get('title', '')
+            if len(text) + len(title) + 80 <= char_limit:
+                ranges.append((len(fragments), len(fragments) + 1))
+                fragments.append(clause)
+                continue
+            # Reserve space for the fragment label in the prompt.
+            limit = char_limit - len(title) - 160
+            if limit < 300:
+                raise IncompleteClauseAnalysis(f"Слишком длинный заголовок пункта {clause.get('number', '?')}.")
+            parts, start = [], 0
+            while start < len(text):
+                end = min(start + limit, len(text))
+                if end < len(text):
+                    split = max(text.rfind('\n', start + limit // 2, end), text.rfind(' ', start + limit // 2, end))
+                    if split >= start + limit // 2:
+                        end = split + 1
+                parts.append(text[start:end])
+                if end == len(text):
+                    break
+                start = max(start + 1, end - 180)
+            offset = len(fragments)
+            for i, part in enumerate(parts, 1):
+                fragment = dict(clause)
+                fragment.update(title=f'{title} (часть {i}/{len(parts)})', text=part)
+                fragments.append(fragment)
+            ranges.append((offset, len(fragments)))
+        return fragments, ranges
+
+    @staticmethod
+    def _combine_fragments(clauses, ranges, analyses):
+        """Return one analysis per original clause, merging all checked fragments."""
+        combined = []
+        rank = {'info': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
+        for clause, (start, end) in zip(clauses, ranges):
+            parts = analyses[start:end]
+            if len(parts) == 1:
+                combined.append(parts[0])
+                continue
+            result = dict(parts[0])
+            for key in ('risks', 'required_fields', 'issues'):
+                items, seen = [], set()
+                for part in parts:
+                    values = part.get(key, [])
+                    if not isinstance(values, list):
+                        continue
+                    for item in values:
+                        marker = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                        if marker not in seen:
+                            seen.add(marker)
+                            items.append(item)
+                result[key] = items
+            levels = [part.get('overall_risk_level') for part in parts]
+            levels = [level for level in levels if isinstance(level, str) and level in rank]
+            result['overall_risk_level'] = max(levels, key=rank.get) if levels else 'unknown'
+            statuses = {part.get('compliance_status') for part in parts if isinstance(part.get('compliance_status'), str)}
+            if len(statuses) > 1:
+                result['compliance_status'] = ('non_compliant' if 'non_compliant' in statuses else 'partial')
+            result.update(clause_title=clause.get('title', ''), fragment_count=len(parts))
+            combined.append(result)
+        return combined
 
     def _analyze_batches_parallel(
         self,

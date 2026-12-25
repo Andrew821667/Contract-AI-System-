@@ -68,11 +68,27 @@ def test_local_long_batch_splits_by_actual_length():
     assert [a['clause_number'] for a in out] == [1, 2]
 
 
-def test_oversized_clause_reports_limit_instead_of_truncating():
-    llm = FakeLLM([])
-    with pytest.raises(RuntimeError, match='Пункт 7 превышает лимит анализа'):
-        RiskAnalyzer(llm).analyze_clauses_batch([_clause(7, 'А' * 6500)], parallel=False)
-    assert not llm.prompts
+def test_oversized_clause_is_split_without_losing_tail():
+    text = 'А' * 6500 + 'Критический хвост договора.'
+    llm = FakeLLM([{'clause_number': 1, 'risks': [{'title': 'Риск'}], 'overall_risk_level': 'high'}])
+    out = RiskAnalyzer(llm).analyze_clauses_batch([_clause(7, text)], parallel=False)
+    assert len(llm.prompts) == 2
+    assert 'Критический хвост договора.' in llm.prompts[-1]
+    assert len(out) == 1 and out[0]['clause_number'] == 7
+    assert out[0]['clause_xpath'] == '/clauses/clause[7]'
+    assert out[0]['fragment_count'] == 2
+    assert len(out[0]['risks']) == 1
+
+
+def test_missing_fragment_fails_entire_clause():
+    class PartialLLM(FakeLLM):
+        def call(self, **kwargs):
+            result = super().call(**kwargs)
+            return result if len(self.prompts) == 1 else {'analyses': []}
+
+    llm = PartialLLM([{'clause_number': 1, 'risks': []}])
+    with pytest.raises(RuntimeError, match='не завершила анализ'):
+        RiskAnalyzer(llm).analyze_clauses_batch([_clause(7, 'А' * 7500)], parallel=False)
 
 
 def test_specification_table_is_included_in_clause_analysis(tmp_path):
