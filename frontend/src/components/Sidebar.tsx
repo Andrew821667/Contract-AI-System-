@@ -36,6 +36,15 @@ const navItems: NavItem[] = [
     ),
   },
   {
+    label: 'Экономика договора',
+    href: '/contracts/economics',
+    icon: (
+      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 7h6m-6 4h1m4 0h1m-6 4h1m4 0h1M7 3h10a2 2 0 012 2v14a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2z" />
+      </svg>
+    ),
+  },
+  {
     label: 'Загрузка',
     href: '/contracts/upload',
     icon: (
