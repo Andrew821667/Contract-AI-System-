@@ -37,8 +37,8 @@ class _LocalSuccessLLM:
         self.batch_sizes.append(batch_size)
         return {
             "analyses": [
-                {"risks": [], "required_fields": []}
-                for _ in range(batch_size)
+                {"clause_number": idx + 1, "risks": [], "required_fields": []}
+                for idx in range(batch_size)
             ]
         }
 

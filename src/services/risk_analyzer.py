@@ -16,6 +16,10 @@ from ..services.llm_gateway import LLMGateway
 from config.settings import settings
 
 
+class IncompleteClauseAnalysis(RuntimeError):
+    """Clause analysis did not cover the whole document."""
+
+
 class RiskAnalyzer:
     """
     Analyzes contract clauses to identify risks.
@@ -29,6 +33,7 @@ class RiskAnalyzer:
     """
 
     MAX_PROMPT_CHARS = 120_000
+    MAX_LOCAL_BATCH_CHARS = 6_000
 
     def __init__(self, llm_gateway: LLMGateway):
         self.llm = llm_gateway
@@ -201,28 +206,32 @@ class RiskAnalyzer:
             parallel = bool(parallel and getattr(settings, "llm_local_max_concurrent_batches", 1) > 1)
             logger.info("Local LLM mode enabled: batch_size={}, parallel={}", batch_size, parallel)
 
-        total_chars = sum(len(c.get('text', '')[:500]) + len(c.get('title', '')) + 30 for c in clauses)
-        logger.info(
-            f"Total clauses: {len(clauses)}, estimated chars: {total_chars}, limit: {self.MAX_PROMPT_CHARS}"
-        )
-
+        char_limit = self.MAX_LOCAL_BATCH_CHARS if is_local_provider else self.MAX_PROMPT_CHARS
         max_clauses_per_batch = max(1, min(batch_size, 20))
-        if total_chars <= self.MAX_PROMPT_CHARS:
-            clauses_per_batch = min(len(clauses), max_clauses_per_batch)
-        else:
-            avg_chars = max(1, total_chars // len(clauses))
-            clauses_per_batch = min(max(5, int(self.MAX_PROMPT_CHARS / avg_chars)), max_clauses_per_batch)
-
         batches = []
-        for index in range(0, len(clauses), clauses_per_batch):
-            batches.append((index, clauses[index:index + clauses_per_batch]))
+        batch, size, index = [], 0, 0
+        for clause in clauses:
+            chars = len(clause.get('text', '')) + len(clause.get('title', '')) + 80
+            if chars > char_limit:
+                raise IncompleteClauseAnalysis(
+                    f"Пункт {clause.get('number', '?')} превышает лимит анализа. "
+                    "Разделите этот пункт на части и повторите анализ."
+                )
+            if batch and (len(batch) >= max_clauses_per_batch or size + chars > char_limit):
+                batches.append((index, batch))
+                index += len(batch)
+                batch, size = [], 0
+            batch.append(clause)
+            size += chars
+        if batch:
+            batches.append((index, batch))
 
         if not parallel or len(batches) == 1:
             all_analyses: List[Dict[str, Any]] = []
             completed_batches = 0
             for batch_index, batch_clauses in batches:
                 logger.info(
-                    f"Sequential clause analysis batch {batch_index // clauses_per_batch + 1}: "
+                    f"Sequential clause analysis batch {completed_batches + 1}: "
                     f"{len(batch_clauses)} clauses"
                 )
                 try:
@@ -240,7 +249,7 @@ class RiskAnalyzer:
                 completed_batches += 1
                 if progress_callback:
                     progress_callback(completed_batches, len(batches))
-            self._raise_if_local_analysis_failed(all_analyses, len(clauses), is_local_provider)
+            self._raise_if_analysis_incomplete(all_analyses, len(clauses), is_local_provider)
             return all_analyses
 
         all_analyses = self._analyze_batches_parallel(
@@ -258,7 +267,7 @@ class RiskAnalyzer:
             ),
             progress_callback=progress_callback,
         )
-        self._raise_if_local_analysis_failed(all_analyses, len(clauses), is_local_provider)
+        self._raise_if_analysis_incomplete(all_analyses, len(clauses), is_local_provider)
         return all_analyses
 
     def _analyze_batches_parallel(
@@ -415,13 +424,46 @@ class RiskAnalyzer:
         try:
             result = response if isinstance(response, dict) else json.loads(response)
             analyses = result.get('analyses', [])
-            while len(analyses) < len(clauses):
-                analyses.append(self._get_fallback_analysis(clauses[len(analyses)]))
-            for idx, analysis in enumerate(analyses):
-                analysis.setdefault('clause_number', idx + 1)
+            by_number = {}
+            duplicates = set()
+            seen = set()
+            if not isinstance(analyses, list):
+                analyses = []
+            for analysis in analyses:
+                if not isinstance(analysis, dict):
+                    continue
+                number = analysis.get('clause_number')
+                if isinstance(number, str) and number.isascii() and number.isdigit():
+                    number = int(number)
+                if type(number) is not int or not 1 <= number <= len(clauses):
+                    continue
+                if number in seen:
+                    duplicates.add(number)
+                    continue
+                seen.add(number)
+                fields = (analysis.get('risks'), analysis.get('required_fields', []))
+                if any(not isinstance(items, list) or any(
+                    not isinstance(item, dict) for item in items
+                ) for items in fields):
+                    continue
+                by_number[number] = analysis
+
+            ordered = []
+            for number, clause in enumerate(clauses, 1):
+                if number in duplicates or number not in by_number:
+                    ordered.append(self._get_fallback_analysis(clause))
+                    continue
+                analysis = dict(by_number[number])
+                analysis.update(
+                    clause_number=clause.get('number', number),
+                    clause_id=clause.get('id', ''),
+                    clause_xpath=clause.get('xpath', ''),
+                    clause_title=clause.get('title', ''),
+                    analysis_status='ok',
+                )
                 analysis.setdefault('required_fields', [])
-                analysis.setdefault('analysis_status', 'ok')
-            return analyses
+                ordered.append(analysis)
+            return ordered
         except (json.JSONDecodeError, AttributeError) as exc:
             logger.error(f"JSON decode failed: {exc}")
             return [self._get_fallback_analysis(clause) for clause in clauses]
@@ -554,7 +596,7 @@ class RiskAnalyzer:
         clauses_text = '\n\n'.join([
             f"ПУНКТ {idx + 1} [{clause['type']}]:\n"
             f"Заголовок: {clause['title']}\n"
-            f"Текст: {clause['text'][:500]}"
+            f"Текст: {clause['text']}"
             for idx, clause in enumerate(clauses)
         ])
 
@@ -575,7 +617,7 @@ class RiskAnalyzer:
 
 {self._build_contract_context_block(rag_context)}{clauses_text}{rag_info}{conditions_block}{directives_block}
 
-Для каждого пункта:
+Для каждого пункта верни один объект с номером пункта из запроса (1, 2, ...), даже если рисков нет.
 1. Выдели только реальные юридические, финансовые, операционные и репутационные риски.
 2. Если в пункте есть только незаполненное поле или шаблонный пропуск, не создавай риск.
 3. Такие места перечисляй отдельно в required_fields.
@@ -707,21 +749,25 @@ class RiskAnalyzer:
         }
 
     @staticmethod
-    def _raise_if_local_analysis_failed(
+    def _raise_if_analysis_incomplete(
         analyses: List[Dict[str, Any]],
         expected_count: int,
         is_local_provider: bool,
     ) -> None:
-        """Fail fast for local models when every clause fell back and nothing useful was analyzed."""
-        if not is_local_provider or not analyses:
-            return
+        """Do not present incomplete analysis as a finished document."""
+        model = "Локальная LLM" if is_local_provider else "LLM"
 
         fallback_count = sum(1 for item in analyses if item.get('analysis_status') == 'fallback')
-        if fallback_count >= expected_count:
-            raise RuntimeError(
-                "Локальная LLM не вернула ни одного валидного результата по пунктам договора. "
+        if not analyses or fallback_count >= expected_count:
+            raise IncompleteClauseAnalysis(
+                f"{model} не вернула ни одного валидного результата по пунктам договора. "
                 "Анализ остановлен, чтобы не оставлять документ в подвешенном состоянии."
+            )
+        if fallback_count or len(analyses) != expected_count:
+            raise IncompleteClauseAnalysis(
+                f"{model} не завершила анализ: {fallback_count} из {expected_count} "
+                "пунктов без валидного результата. Повторите анализ."
             )
 
 
-__all__ = ['RiskAnalyzer']
+__all__ = ['RiskAnalyzer', 'IncompleteClauseAnalysis']

@@ -150,7 +150,6 @@ def test_contract_generator_agent():
             llm_available = True
         else:
             print("   ℹ No API key - running structure tests only")
-            os.environ['OPENAI_API_KEY'] = 'test-key-for-stub-agents'
             llm = LLMGateway(provider="openai")
             llm_available = False
     except Exception as e:

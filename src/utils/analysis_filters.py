@@ -4,27 +4,43 @@ Analysis Filters — вспомогательные предикаты для ф
 
 Выделены из contract_analyzer_agent.py для переиспользования и тестируемости.
 """
+from datetime import date, datetime
+import re
 from typing import Any, Dict, Optional
 
 
 def should_ignore_future_date_risk(text: str, analysis_date_iso: Optional[str]) -> bool:
-    """
-    Возвращает True, если риск связан с будущей датой относительно даты анализа.
-
-    Типичный случай: LLM замечает, что срок договора уже истёк, хотя на момент
-    анализа договор ещё действует (пользователь указал более раннюю дату анализа).
-    """
+    """Suppress a future-date false positive only when the cited date is known."""
     if not analysis_date_iso:
+        return False
+    try:
+        as_of = date.fromisoformat(analysis_date_iso[:10])
+    except (ValueError, TypeError):
         return False
 
     text_lower = text.lower()
-    date_expiry_markers = [
-        'срок истёк', 'срок истек', 'договор истёк', 'договор истек',
-        'срок действия истёк', 'срок действия истек',
-        'истечение срока', 'просроченный',
-        'expired', 'expiry passed', 'term expired',
-    ]
-    return any(marker in text_lower for marker in date_expiry_markers)
+    if not any(marker in text_lower for marker in ('дата в будущем', 'будущей дат', 'будущая дат', 'future date')):
+        # Actual expiry can be a material risk; never discard it on a keyword alone.
+        return False
+
+    months = dict(zip(
+        'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(),
+        range(1, 13),
+    ))
+    dates = set()
+    for value in re.findall(r'(?<!\d)\d{4}-\d{2}-\d{2}|(?<!\d)\d{2}\.\d{2}\.\d{4}', text_lower):
+        try:
+            dates.add(datetime.strptime(value, '%d.%m.%Y' if '.' in value else '%Y-%m-%d').date())
+        except ValueError:
+            continue
+    for day, month, year in re.findall(r'\b(\d{1,2})\s+(' + '|'.join(months) + r')\s+(\d{4})\b', text_lower):
+        try:
+            dates.add(date(int(year), months[month], int(day)))
+        except ValueError:
+            continue
+    # The analysis date is often repeated in the generated explanation.
+    candidates = dates - {as_of}
+    return len(candidates) == 1 and next(iter(candidates)) < as_of
 
 
 def should_ignore_required_field(item: Dict[str, Any]) -> bool:
@@ -45,7 +61,14 @@ def should_ignore_required_field(item: Dict[str, Any]) -> bool:
         str(item.get('xpath_location', '')),
     ]).lower()
 
-    return any(marker in combined for marker in technical_markers)
+    if any(marker in combined for marker in technical_markers):
+        return True
+    snippet = str(item.get('snippet', '')).lower()
+    section = ' '.join((str(item.get('title', '')), str(item.get('section_name', '')))).lower()
+    return (
+        'подпис' in section
+        and bool(re.search(r'(?:директор|руководител[ья]|подпись)\s*_{2,}', snippet))
+    )
 
 
 def should_ignore_signatory_authority_risk(text: str) -> bool:

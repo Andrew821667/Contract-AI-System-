@@ -4,7 +4,7 @@ Clause Extractor - Extract and structure contract clauses from XML
 
 Извлекает пункты договора из XML для дальнейшего анализа
 """
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from loguru import logger
 from lxml import etree
 
@@ -124,13 +124,13 @@ class ClauseExtractor:
             return {}
 
     @staticmethod
-    def extract_clauses(xml_content: str, max_clauses: int = 50) -> List[Dict[str, Any]]:
+    def extract_clauses(xml_content: str, max_clauses: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Extract individual contract clauses for analysis
 
         Args:
             xml_content: Raw XML content
-            max_clauses: Maximum number of clauses to extract
+            max_clauses: Optional maximum number of clauses to extract
 
         Returns:
             List of clause dicts with id, text, type, xpath
@@ -187,7 +187,7 @@ class ClauseExtractor:
                         'path': current_path,
                         'xpath': current_path,
                         'title': ClauseExtractor._extract_clause_title(element.tag, full_text),
-                        'text': full_text[:2000],  # Limit to 2000 chars
+                        'text': full_text,
                         'type': clause_type,
                         'level': level,
                         'attributes': dict(element.attrib),
@@ -260,7 +260,7 @@ class ClauseExtractor:
                             'path': f"/clauses/clause[{idx}]",
                             'xpath': f"/clauses/clause[{idx}]",
                             'title': title,
-                            'text': full_text[:2000],
+                            'text': full_text,
                             'type': clause_elem.get('type', ClauseExtractor._determine_clause_type(title, full_text)),
                             'level': 0,
                             'attributes': dict(clause_elem.attrib),
@@ -269,9 +269,35 @@ class ClauseExtractor:
                         clauses.append(clause)
                         logger.info(f"✓ Extracted clause {idx}: {title[:50]}")
 
+                # Specifications and payment schedules can live entirely in tables.
+                tables = tree.find('./tables')
+                next_number = len(clause_elements) + 1
+                if tables is not None:
+                    for table_idx, table in enumerate(tables.findall('table'), 1):
+                        rows = table.findall('row')
+                        for row_idx, row in enumerate(rows, 1):
+                            cells = [' '.join(cell.itertext()).strip() for cell in row.findall('cell')]
+                            if not any(cells):
+                                continue
+                            text = ' | '.join(cells)
+                            if row_idx > 1:
+                                header = [' '.join(cell.itertext()).strip() for cell in rows[0].findall('cell')]
+                                if any(header):
+                                    text = 'Заголовки: ' + ' | '.join(header) + '\nДанные: ' + text
+                            xpath = f'/tables/table[{table_idx}]/row[{row_idx}]'
+                            clauses.append({
+                                'id': f'table_{table_idx}_row_{row_idx}',
+                                'number': next_number,
+                                'tag': 'row', 'path': xpath, 'xpath': xpath,
+                                'title': f'Таблица {table_idx}, строка {row_idx}',
+                                'text': text, 'type': ClauseExtractor._determine_clause_type('table', text),
+                                'level': 0, 'attributes': {}, 'children_count': len(cells),
+                            })
+                            next_number += 1
+
                 if len(clauses) > 0:
                     logger.info(f"✅ Extracted {len(clauses)} clauses from DocumentParser format")
-                    return clauses[:50]
+                    return clauses
 
             # Fallback: extract all elements with text
             logger.info("No <clauses> found, trying generic extraction...")
@@ -297,7 +323,7 @@ class ClauseExtractor:
                         'path': f"/{elem.tag}",
                         'xpath': f"/{elem.tag}",
                         'title': ClauseExtractor._extract_clause_title(elem.tag, full_text),
-                        'text': full_text[:2000],
+                        'text': full_text,
                         'type': ClauseExtractor._determine_clause_type(elem.tag, full_text),
                         'level': 0,
                         'attributes': dict(elem.attrib),
@@ -306,7 +332,7 @@ class ClauseExtractor:
                     clauses.append(clause)
                     clause_counter += 1
 
-            return clauses[:50]
+            return clauses
 
         except Exception as e:
             logger.error(f"Alternative extraction failed: {e}")

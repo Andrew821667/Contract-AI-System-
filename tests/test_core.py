@@ -285,7 +285,7 @@ class TestPolicyResolver:
     def test_no_policies_allows_by_default(self, test_db):
         """Without any policies, actions are allowed."""
         resolver = MultiLevelPolicyResolver(test_db)
-        decision = asyncio.get_event_loop().run_until_complete(
+        decision = asyncio.run(
             resolver.resolve(action="tool.risk_scorer.execute", user_id="u1")
         )
         assert decision.allowed is True
@@ -305,7 +305,7 @@ class TestPolicyResolver:
         test_db.flush()
 
         resolver = MultiLevelPolicyResolver(test_db)
-        decision = asyncio.get_event_loop().run_until_complete(
+        decision = asyncio.run(
             resolver.resolve(action="tool.risk_scorer.execute", user_id="u1")
         )
         assert decision.allowed is False
@@ -338,7 +338,7 @@ class TestPolicyResolver:
 
         resolver = MultiLevelPolicyResolver(test_db)
         # Platform still blocks because org policy doesn't override tool_access
-        decision = asyncio.get_event_loop().run_until_complete(
+        decision = asyncio.run(
             resolver.resolve(
                 action="tool.risk_scorer.execute",
                 user_id="u1",
@@ -363,7 +363,7 @@ class TestPolicyResolver:
         test_db.flush()
 
         # Org tool_access (later in cascade) overrides platform block
-        decision2 = asyncio.get_event_loop().run_until_complete(
+        decision2 = asyncio.run(
             resolver.resolve(
                 action="tool.risk_scorer.execute",
                 user_id="u1",
@@ -407,7 +407,7 @@ class TestPolicyResolver:
         test_db.flush()
 
         resolver = MultiLevelPolicyResolver(test_db)
-        decision = asyncio.get_event_loop().run_until_complete(
+        decision = asyncio.run(
             resolver.resolve(action="tool.risk_scorer.execute", user_id="u1")
         )
         assert decision.allowed is True
@@ -431,7 +431,7 @@ class TestPolicyResolver:
         resolver = MultiLevelPolicyResolver(test_db)
 
         # Request 'autonomous' — should be blocked
-        decision = asyncio.get_event_loop().run_until_complete(
+        decision = asyncio.run(
             resolver.resolve(
                 action="agent.execute",
                 user_id="u1",
@@ -443,7 +443,7 @@ class TestPolicyResolver:
         assert "copilot" in decision.reason
 
         # Request 'advisor' — should be allowed (within limit)
-        decision2 = asyncio.get_event_loop().run_until_complete(
+        decision2 = asyncio.run(
             resolver.resolve(
                 action="agent.execute",
                 user_id="u1",

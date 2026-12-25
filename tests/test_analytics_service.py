@@ -254,35 +254,19 @@ class TestReportExport:
     def analytics(self):
         return AnalyticsService()
 
-    def test_export_json_report(self, analytics, tmp_path):
-        """Test exporting JSON report"""
-        # Override output directory for testing
-        import src.services.analytics_service as analytics_module
-        original_makedirs = os.makedirs
+    def test_export_json_report(self, analytics, tmp_path, monkeypatch):
+        """Export into a clean directory, without mocking directory creation."""
+        monkeypatch.chdir(tmp_path)
+        filepath = analytics.export_analytics_report(format='json', period_days=30)
+        with open(filepath, encoding='utf-8') as f:
+            report = json.load(f)
+        assert report['period']['days'] == 30
 
-        def mock_makedirs(path, exist_ok=False):
-            # Use tmp_path instead
-            return original_makedirs(str(tmp_path), exist_ok=exist_ok)
-
-        os.makedirs = mock_makedirs
-
-        try:
-            filepath = analytics.export_analytics_report(
-                format='json',
-                period_days=30
-            )
-
-            # Should create file
-            # Note: actual path might differ due to timestamp
-            # Just verify method runs without error
-
-        finally:
-            os.makedirs = original_makedirs
-
-    def test_export_csv_report(self, analytics, tmp_path):
-        """Test exporting CSV report"""
-        # Similar to JSON test
-        pass  # CSV export tested in integration
+    def test_export_csv_report(self, analytics, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        filepath = analytics.export_analytics_report(format='csv', period_days=30)
+        with open(filepath, encoding='utf-8') as f:
+            assert f.readline().strip() == 'Metric,Value,Unit,Trend,Trend %'
 
     def test_export_different_periods(self, analytics):
         """Test exporting reports for different periods"""

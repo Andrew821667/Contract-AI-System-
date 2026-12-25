@@ -15,7 +15,7 @@ from ..services.llm_gateway import LLMGateway
 from ..services.template_manager import TemplateManager
 from ..services.counterparty_service import CounterpartyService
 from ..services.clause_extractor import ClauseExtractor
-from ..services.risk_analyzer import RiskAnalyzer
+from ..services.risk_analyzer import RiskAnalyzer, IncompleteClauseAnalysis
 from ..services.recommendation_generator import RecommendationGenerator
 from ..services.metadata_analyzer import MetadataAnalyzer
 from ..models.analyzer_models import (
@@ -1452,7 +1452,7 @@ JSON формат:
             logger.error(f"Detailed risk identification failed: {exc}")
             import traceback
             traceback.print_exc()
-            if is_local_provider:
+            if is_local_provider or isinstance(exc, IncompleteClauseAnalysis):
                 raise
             if not all_risks:
                 return self._identify_risks_legacy(
