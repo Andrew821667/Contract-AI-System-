@@ -248,11 +248,15 @@ class ClauseExtractor:
                     # Collect text from content
                     if content_elem is not None:
                         paragraphs = content_elem.findall('paragraph')
-                        full_text = '\n'.join([p.text for p in paragraphs if p.text])
+                        parts = [''.join(p.itertext()) for p in paragraphs]
+                        full_text = '\n'.join(part for part in parts if part)
                     else:
                         full_text = ''.join(clause_elem.itertext()).strip()
+                    if not full_text.strip() and title_elem is not None and title_elem.text:
+                        full_text = title_elem.text.strip()
 
-                    if full_text and len(full_text) > 10:
+                    # Very short clauses and operative headings can be material.
+                    if full_text.strip():
                         clause = {
                             'id': clause_elem.get('id', f"clause_{idx}"),
                             'number': idx,

@@ -82,7 +82,11 @@ def source_units(xml: str) -> dict[str, dict] | None:
             parts = [''.join(elem.itertext())]
         quote = '\n'.join(parts)
         if not quote.strip():
-            continue
+            heading = elem.findtext('title') or ''
+            if not heading.strip():
+                continue
+            parts = [heading.strip()]
+            quote = parts[0]
         xpath = f'/clauses/clause[{i}]'
         units[xpath] = {
             'xpath': xpath, 'id': elem.get('id', f'clause_{i}'), 'number': i,
