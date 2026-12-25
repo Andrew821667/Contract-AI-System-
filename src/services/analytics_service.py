@@ -20,6 +20,7 @@ Author: AI Contract System
 """
 
 import os
+import tempfile
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict
@@ -43,13 +44,14 @@ class MetricType(str, Enum):
 class AnalyticsMetric:
     """Single analytics metric"""
     name: str
-    value: float
+    value: Optional[float]
     unit: str
     metric_type: MetricType
     timestamp: datetime
     trend: Optional[str] = None  # 'up', 'down', 'stable'
     trend_percentage: Optional[float] = None
     benchmark: Optional[float] = None
+    basis: str = "recorded"  # recorded, derived, unavailable
 
 
 @dataclass
@@ -61,7 +63,7 @@ class RiskTrend:
     medium_count: int
     low_count: int
     total_contracts: int
-    average_risk_score: float
+    average_risk_score: Optional[float]
 
 
 @dataclass
@@ -69,23 +71,24 @@ class CostAnalysis:
     """LLM cost analysis"""
     period_start: datetime
     period_end: datetime
-    total_cost_usd: float
-    llm_calls: int
-    tokens_used: int
-    cost_per_contract: float
-    ml_prediction_savings: float  # Cost saved by using ML predictor
-    estimated_monthly_cost: float
+    total_cost_usd: Optional[float]
+    llm_calls: Optional[int]
+    tokens_used: Optional[int]
+    cost_per_contract: Optional[float]
+    ml_prediction_savings: Optional[float]
+    estimated_monthly_cost: Optional[float]
+    basis: str = "unavailable"
 
 
 @dataclass
 class ProductivityMetrics:
     """Productivity metrics"""
-    contracts_analyzed: int
-    total_time_saved_hours: float
-    average_analysis_time_seconds: float
-    automated_tasks: int
-    manual_tasks_prevented: int
-    roi_multiplier: float  # e.g., 5.0 = 5x ROI
+    contracts_analyzed: Optional[int]
+    total_time_saved_hours: Optional[float]
+    average_analysis_time_seconds: Optional[float]
+    automated_tasks: Optional[int]
+    manual_tasks_prevented: Optional[int]
+    roi_multiplier: Optional[float]
 
 
 @dataclass
@@ -110,7 +113,7 @@ class AnalyticsService:
     5. Export analytics reports
     """
 
-    def __init__(self, db_session=None):
+    def __init__(self, db_session=None, *, load_history=True):
         self.db_session = db_session
 
         # Metrics storage (in-memory cache, bounded per key)
@@ -118,7 +121,8 @@ class AnalyticsService:
         self._max_metrics_per_key = 500
 
         # Load historical data
-        self._load_historical_metrics()
+        if load_history:
+            self._load_historical_metrics()
 
     def _load_historical_metrics(self):
         """Load historical metrics from database"""
@@ -196,137 +200,96 @@ class AnalyticsService:
             'generated_at': datetime.now().isoformat()
         }
 
+    @staticmethod
+    def _visible_contracts(user_id: Optional[str]):
+        """Match the dashboard owner's active documents, not the global corpus."""
+        from ..models import Contract
+        filters = [Contract.status != 'deleted']
+        if user_id is not None:
+            filters.append(Contract.assigned_to == user_id)
+        return filters
+
+    def _analyzed_count(self, start_date, end_date, user_id):
+        """Distinct completed documents with a persisted result in the period."""
+        from ..models import AnalysisResult, Contract
+        try:
+            return self.db_session.query(Contract.id).join(
+                AnalysisResult, AnalysisResult.contract_id == Contract.id
+            ).filter(
+                *self._visible_contracts(user_id), Contract.status == 'completed',
+                AnalysisResult.created_at >= start_date, AnalysisResult.created_at < end_date
+            ).distinct().count()
+        except Exception as e:
+            logger.warning(f"Analysis count unavailable: {e}")
+            return None
+
+    def _risk_query(self, query, start_date, end_date, user_id):
+        from ..models import Contract, ContractRisk
+        return query.join(Contract, Contract.id == ContractRisk.contract_id).filter(
+            *self._visible_contracts(user_id), ContractRisk.created_at >= start_date,
+            ContractRisk.created_at < end_date,
+        )
+
+    @staticmethod
+    def _severity_score():
+        from ..models import ContractRisk
+        from sqlalchemy import case
+        return case(
+            (ContractRisk.severity == 'critical', 100.0),
+            (ContractRisk.severity == 'high', 75.0),
+            (ContractRisk.severity == 'medium', 50.0),
+            (ContractRisk.severity == 'low', 25.0),
+            (ContractRisk.severity == 'info', 10.0),
+            else_=None,
+        )
+
     def _calculate_headline_metrics(
         self,
         start_date: datetime,
         end_date: datetime,
         user_id: Optional[str]
     ) -> Dict[str, AnalyticsMetric]:
-        """Calculate headline metrics for dashboard cards from real DB data"""
-
+        """Report recorded activity; unmeasured savings and acceptance remain unknown."""
+        total_contracts = self._analyzed_count(start_date, end_date, user_id)
+        previous_contracts = self._analyzed_count(
+            start_date - (end_date - start_date), start_date, user_id
+        )
+        risk_count = avg_risk_score = None
         try:
-            from ..models import Contract, ContractRisk
-
-            # Current period contracts
-            query = self.db_session.query(Contract).filter(
-                Contract.created_at >= start_date,
-                Contract.created_at <= end_date
-            )
-            if user_id:
-                query = query.filter(Contract.assigned_to == user_id)
-            total_contracts = query.count() or 0
-
-            # Previous period for trend
-            period_days = (end_date - start_date).days
-            prev_start = start_date - timedelta(days=period_days)
-            prev_query = self.db_session.query(Contract).filter(
-                Contract.created_at >= prev_start,
-                Contract.created_at < start_date
-            )
-            if user_id:
-                prev_query = prev_query.filter(Contract.assigned_to == user_id)
-            previous_contracts = prev_query.count() or 0
-
-            # Risks in period
-            risk_count = self.db_session.query(ContractRisk).filter(
-                ContractRisk.created_at >= start_date,
-                ContractRisk.created_at <= end_date
-            ).count() or 0
-
-            # Average severity (map string severity to numeric score)
-            from sqlalchemy import func as sqlfunc, case
-            severity_score_expr = case(
-                (ContractRisk.severity == 'critical', 1.0),
-                (ContractRisk.severity == 'high', 0.75),
-                (ContractRisk.severity == 'medium', 0.5),
-                (ContractRisk.severity == 'low', 0.25),
-                (ContractRisk.severity == 'info', 0.1),
-                else_=0.0
-            )
-            avg_severity = self.db_session.query(
-                sqlfunc.avg(severity_score_expr)
-            ).filter(
-                ContractRisk.created_at >= start_date,
-                ContractRisk.created_at <= end_date
-            ).scalar()
-            avg_risk_score = round(float(avg_severity * 100), 1) if avg_severity else 0.0
-
+            from ..models import ContractRisk
+            from sqlalchemy import func
+            risk_count, avg = self._risk_query(
+                self.db_session.query(func.count(ContractRisk.id), func.avg(self._severity_score())),
+                start_date, end_date, user_id,
+            ).one()
+            avg_risk_score = round(float(avg), 1) if avg is not None else None
         except Exception as e:
-            logger.warning(f"DB query failed for headline metrics, using defaults: {e}")
-            total_contracts = 0
-            previous_contracts = 0
-            risk_count = 0
-            avg_risk_score = 0.0
+            logger.warning(f"Risk metrics unavailable: {e}")
 
-        # Derived metrics
-        time_saved_per_contract = 6.5  # hours
-        time_saved_hours = round(total_contracts * time_saved_per_contract, 1)
-        cost_saved_usd = round(total_contracts * 98.0, 2)  # ~$98 saved per contract
-
-        # Trends
-        contracts_trend = 0.0
-        if previous_contracts > 0:
-            contracts_trend = ((total_contracts - previous_contracts) / previous_contracts) * 100
-
-        metrics = {
-            'total_contracts': AnalyticsMetric(
-                name="Total Contracts Analyzed",
-                value=total_contracts,
-                unit="contracts",
-                metric_type=MetricType.PRODUCTIVITY,
-                timestamp=end_date,
-                trend="up" if contracts_trend > 0 else ("down" if contracts_trend < 0 else "stable"),
-                trend_percentage=round(abs(contracts_trend), 1)
-            ),
-            'time_saved': AnalyticsMetric(
-                name="Time Saved",
-                value=time_saved_hours,
-                unit="hours",
-                metric_type=MetricType.PRODUCTIVITY,
-                timestamp=end_date,
-                trend="up" if total_contracts > 0 else "stable",
-                trend_percentage=round(abs(contracts_trend), 1),
-                benchmark=800.0
-            ),
-            'cost_saved': AnalyticsMetric(
-                name="Cost Saved",
-                value=cost_saved_usd,
-                unit="USD",
-                metric_type=MetricType.COST,
-                timestamp=end_date,
-                trend="up" if total_contracts > 0 else "stable",
-                trend_percentage=round(abs(contracts_trend), 1)
-            ),
-            'total_risks': AnalyticsMetric(
-                name="Risks Detected",
-                value=risk_count,
-                unit="risks",
-                metric_type=MetricType.RISK,
-                timestamp=end_date,
-                trend="stable",
-                trend_percentage=0.0
-            ),
-            'average_risk_score': AnalyticsMetric(
-                name="Average Risk Score",
-                value=avg_risk_score,
-                unit="score",
-                metric_type=MetricType.RISK,
-                timestamp=end_date,
-                trend="down" if avg_risk_score < 50 else "up",
-                trend_percentage=0.0
-            ),
-            'acceptance_rate': AnalyticsMetric(
-                name="AI Recommendation Acceptance Rate",
-                value=92.0 if total_contracts > 0 else 0.0,
-                unit="%",
-                metric_type=MetricType.PRODUCTIVITY,
-                timestamp=end_date,
-                trend="stable",
-                trend_percentage=0.0
+        trend = trend_percentage = None
+        if total_contracts is not None and previous_contracts is not None:
+            trend = 'up' if total_contracts > previous_contracts else (
+                'down' if total_contracts < previous_contracts else 'stable'
             )
-        }
+            if previous_contracts > 0:
+                trend_percentage = round(abs(total_contracts - previous_contracts) / previous_contracts * 100, 1)
 
-        return metrics
+        def metric(name, value, unit, kind, basis='recorded', **kwargs):
+            return AnalyticsMetric(
+                name=name, value=value, unit=unit, metric_type=kind, timestamp=end_date,
+                basis=basis if value is not None else 'unavailable', **kwargs,
+            )
+
+        return {
+            'total_contracts': metric('Completed contract analyses', total_contracts, 'contracts',
+                                      MetricType.PRODUCTIVITY, trend=trend, trend_percentage=trend_percentage),
+            'time_saved': metric('Measured time saved', None, 'hours', MetricType.PRODUCTIVITY),
+            'cost_saved': metric('Measured cost saved', None, 'USD', MetricType.COST),
+            'total_risks': metric('Recorded risks', risk_count, 'risks', MetricType.RISK),
+            'average_risk_score': metric('Weighted risk severity (0–100)', avg_risk_score, 'score',
+                                         MetricType.RISK, basis='derived'),
+            'acceptance_rate': metric('Measured recommendation acceptance', None, '%', MetricType.QUALITY),
+        }
 
     def _calculate_risk_trends(
         self,
@@ -339,8 +302,8 @@ class AnalyticsService:
         trends = []
 
         try:
-            from ..models import ContractRisk, Contract
-            from sqlalchemy import func as sqlfunc, case
+            from ..models import ContractRisk
+            from sqlalchemy import func as sqlfunc
 
             # Weekly buckets
             current_date = start_date
@@ -348,12 +311,9 @@ class AnalyticsService:
                 week_end = min(current_date + timedelta(days=7), end_date)
 
                 # Count risks by severity in this week
-                severity_counts = self.db_session.query(
-                    ContractRisk.severity,
-                    sqlfunc.count(ContractRisk.id)
-                ).filter(
-                    ContractRisk.created_at >= current_date,
-                    ContractRisk.created_at < week_end
+                severity_counts = self._risk_query(
+                    self.db_session.query(ContractRisk.severity, sqlfunc.count(ContractRisk.id)),
+                    current_date, week_end, user_id,
                 ).group_by(ContractRisk.severity).all()
 
                 severity_map = {s: c for s, c in severity_counts}
@@ -364,15 +324,15 @@ class AnalyticsService:
                 low = severity_map.get('low', 0) + severity_map.get('minor', 0)
 
                 # Contracts in this week
-                total_contracts = self.db_session.query(Contract).filter(
-                    Contract.created_at >= current_date,
-                    Contract.created_at < week_end
-                ).count()
+                total_contracts = self._analyzed_count(current_date, week_end, user_id)
+                if total_contracts is None:
+                    return []
 
-                total_risks = critical + high + medium + low
-                avg_risk = 0.0
+                info = severity_map.get('info', 0)
+                total_risks = critical + high + medium + low + info
+                avg_risk = None
                 if total_risks > 0:
-                    avg_risk = (critical * 90 + high * 70 + medium * 45 + low * 20) / total_risks
+                    avg_risk = (critical * 100 + high * 75 + medium * 50 + low * 25 + info * 10) / total_risks
 
                 trends.append(RiskTrend(
                     date=current_date,
@@ -381,27 +341,14 @@ class AnalyticsService:
                     medium_count=medium,
                     low_count=low,
                     total_contracts=total_contracts,
-                    average_risk_score=round(avg_risk, 1)
+                    average_risk_score=round(avg_risk, 1) if avg_risk is not None else None
                 ))
 
                 current_date = week_end
 
         except Exception as e:
             logger.warning(f"DB query failed for risk trends: {e}")
-            # Generate empty trend entries as fallback
-            current_date = start_date
-            while current_date < end_date:
-                week_end = current_date + timedelta(days=7)
-                trends.append(RiskTrend(
-                    date=current_date,
-                    critical_count=0,
-                    high_count=0,
-                    medium_count=0,
-                    low_count=0,
-                    total_contracts=0,
-                    average_risk_score=0.0
-                ))
-                current_date = week_end
+            return []
 
         return trends
 
@@ -413,34 +360,8 @@ class AnalyticsService:
     ) -> CostAnalysis:
         """Calculate LLM cost analysis"""
 
-        # Mock data
-        llm_calls = 847
-        tokens_used = 4_235_000
-        cost_per_1k_tokens = 0.01  # GPT-4 Turbo pricing
-
-        total_cost = (tokens_used / 1000) * cost_per_1k_tokens
-
-        # ML predictor savings (60% of contracts use ML instead of LLM)
-        ml_prediction_rate = 0.60
-        ml_savings = total_cost * ml_prediction_rate / (1 - ml_prediction_rate)
-
-        contracts_analyzed = 127
-        cost_per_contract = total_cost / contracts_analyzed
-
-        # Estimate monthly cost
-        days_in_period = (end_date - start_date).days
-        estimated_monthly = (total_cost / days_in_period) * 30
-
-        return CostAnalysis(
-            period_start=start_date,
-            period_end=end_date,
-            total_cost_usd=round(total_cost, 2),
-            llm_calls=llm_calls,
-            tokens_used=tokens_used,
-            cost_per_contract=round(cost_per_contract, 2),
-            ml_prediction_savings=round(ml_savings, 2),
-            estimated_monthly_cost=round(estimated_monthly, 2)
-        )
+        # LLMCache has no owner identifier; counters are not a per-user cost ledger.
+        return CostAnalysis(start_date, end_date, None, None, None, None, None, None)
 
     def _calculate_productivity_metrics(
         self,
@@ -448,52 +369,14 @@ class AnalyticsService:
         end_date: datetime,
         user_id: Optional[str]
     ) -> ProductivityMetrics:
-        """Calculate productivity metrics"""
-
-        try:
-            from ..models import Contract
-            query = self.db_session.query(Contract).filter(
-                Contract.created_at >= start_date,
-                Contract.created_at <= end_date
-            )
-            if user_id:
-                query = query.filter(Contract.assigned_to == user_id)
-            contracts_analyzed = query.count() or 0
-        except Exception as e:
-            logger.warning(f"Failed to count contracts_analyzed: {e}")
-            contracts_analyzed = 0
-
-        # Average time savings per contract
-        # Manual review: ~8 hours per contract
-        # AI-assisted review: ~1.5 hours per contract
-        # Time saved: 6.5 hours per contract
-        time_saved_per_contract = 6.5
-        total_time_saved = contracts_analyzed * time_saved_per_contract
-
-        # Average AI analysis time
-        average_analysis_time = 45.0  # seconds
-
-        # Automated tasks (no human intervention needed)
-        automated_tasks = int(contracts_analyzed * 0.30)  # 30% fully automated
-
-        # Manual tasks prevented
-        manual_tasks_prevented = contracts_analyzed * 8  # 8 manual tasks per contract
-
-        # ROI calculation
-        # Cost of AI system: $500/month
-        # Value of time saved: $50/hour * total_time_saved
-        ai_system_cost = 500
-        hourly_rate = 50
-        value_of_time_saved = hourly_rate * total_time_saved
-        roi_multiplier = value_of_time_saved / ai_system_cost if ai_system_cost > 0 else 0
-
+        """No measured manual-review baseline, adoption or cost ledger exists."""
         return ProductivityMetrics(
-            contracts_analyzed=contracts_analyzed,
-            total_time_saved_hours=round(total_time_saved, 1),
-            average_analysis_time_seconds=average_analysis_time,
-            automated_tasks=automated_tasks,
-            manual_tasks_prevented=manual_tasks_prevented,
-            roi_multiplier=round(roi_multiplier, 1)
+            contracts_analyzed=self._analyzed_count(start_date, end_date, user_id),
+            total_time_saved_hours=None,
+            average_analysis_time_seconds=None,
+            automated_tasks=None,
+            manual_tasks_prevented=None,
+            roi_multiplier=None,
         )
 
     def _get_top_risks(
@@ -507,26 +390,16 @@ class AnalyticsService:
 
         try:
             from ..models import ContractRisk
-            from sqlalchemy import func as sqlfunc, case
+            from sqlalchemy import func as sqlfunc
 
-            severity_score_expr = case(
-                (ContractRisk.severity == 'critical', 1.0),
-                (ContractRisk.severity == 'high', 0.75),
-                (ContractRisk.severity == 'medium', 0.5),
-                (ContractRisk.severity == 'low', 0.25),
-                (ContractRisk.severity == 'info', 0.1),
-                else_=0.0
-            )
             results = (
-                self.db_session.query(
-                    ContractRisk.title,
-                    ContractRisk.severity,
-                    sqlfunc.count(ContractRisk.id).label('count'),
-                    sqlfunc.avg(severity_score_expr).label('avg_score')
-                )
-                .filter(
-                    ContractRisk.created_at >= start_date,
-                    ContractRisk.created_at <= end_date
+                self._risk_query(
+                    self.db_session.query(
+                        ContractRisk.title, ContractRisk.severity,
+                        sqlfunc.count(ContractRisk.id).label("count"),
+                        sqlfunc.avg(self._severity_score()).label("avg_score"),
+                    ),
+                    start_date, end_date, user_id,
                 )
                 .group_by(ContractRisk.title, ContractRisk.severity)
                 .order_by(sqlfunc.count(ContractRisk.id).desc())
@@ -540,7 +413,7 @@ class AnalyticsService:
                         'risk_type': row.title or 'Unknown',
                         'count': row.count,
                         'severity': row.severity or 'medium',
-                        'avg_impact_score': round(float(row.avg_score or 0) * 100, 1),
+                        'avg_impact_score': round(float(row.avg_score or 0), 1),
                         'trend': 'stable'
                     }
                     for row in results
@@ -561,25 +434,15 @@ class AnalyticsService:
 
         try:
             from ..models import ContractRisk
-            from sqlalchemy import func as sqlfunc, case
+            from sqlalchemy import func as sqlfunc
 
-            severity_score_expr = case(
-                (ContractRisk.severity == 'critical', 1.0),
-                (ContractRisk.severity == 'high', 0.75),
-                (ContractRisk.severity == 'medium', 0.5),
-                (ContractRisk.severity == 'low', 0.25),
-                (ContractRisk.severity == 'info', 0.1),
-                else_=0.0
-            )
             results = (
-                self.db_session.query(
-                    ContractRisk.risk_type,
-                    sqlfunc.count(ContractRisk.id).label('count'),
-                    sqlfunc.avg(severity_score_expr).label('avg_severity')
-                )
-                .filter(
-                    ContractRisk.created_at >= start_date,
-                    ContractRisk.created_at <= end_date
+                self._risk_query(
+                    self.db_session.query(
+                        ContractRisk.risk_type, sqlfunc.count(ContractRisk.id).label("count"),
+                        sqlfunc.avg(self._severity_score()).label("avg_severity"),
+                    ),
+                    start_date, end_date, user_id,
                 )
                 .group_by(ContractRisk.risk_type)
                 .all()
@@ -594,7 +457,7 @@ class AnalyticsService:
                         category=category,
                         count=row.count,
                         percentage=round((row.count / total_risks) * 100, 1) if total_risks > 0 else 0,
-                        average_severity=round(float(row.avg_severity or 0) * 100, 1),
+                        average_severity=round(float(row.avg_severity or 0), 1),
                         trend='stable'
                     ))
                 distributions.sort(key=lambda x: x.count, reverse=True)
@@ -603,13 +466,7 @@ class AnalyticsService:
         except Exception as e:
             logger.warning(f"DB query failed for risk distribution: {e}")
 
-        # Fallback: return default distribution when no data available
-        return [
-            RiskDistribution(category='Payment', count=0, percentage=25.0, average_severity=0.0, trend='stable'),
-            RiskDistribution(category='Legal', count=0, percentage=25.0, average_severity=0.0, trend='stable'),
-            RiskDistribution(category='Operational', count=0, percentage=25.0, average_severity=0.0, trend='stable'),
-            RiskDistribution(category='Compliance', count=0, percentage=25.0, average_severity=0.0, trend='stable'),
-        ]
+        return []
 
     def get_clause_stats(self) -> Dict:
         """Get clause library statistics for analytics dashboard"""
@@ -646,82 +503,24 @@ class AnalyticsService:
     ) -> List[Dict[str, str]]:
         """Generate actionable recommendations based on analytics"""
 
-        recommendations = []
-
-        # ROI recommendation
-        if productivity.roi_multiplier >= 10:
-            recommendations.append({
-                'type': 'success',
-                'title': 'Excellent ROI',
-                'message': f'System is delivering {productivity.roi_multiplier:.1f}x ROI! '
-                          f'Consider expanding usage to more teams.',
-                'priority': 'low'
-            })
-        elif productivity.roi_multiplier < 3:
-            recommendations.append({
+        recs = []
+        critical = sum(t.critical_count for t in risk_trends)
+        if critical > 0:
+            recs.append({
                 'type': 'warning',
-                'title': 'Low ROI',
-                'message': f'Current ROI is {productivity.roi_multiplier:.1f}x. '
-                          f'Consider reviewing usage patterns and training users.',
-                'priority': 'high'
+                'title': 'Критические риски',
+                'message': f'За период в ваших документах зафиксировано критических рисков: {critical}. '
+                           'Проверьте выводы и необходимые действия.',
+                'priority': 'high',
             })
-
-        # Cost optimization
-        ml_savings_percentage = (costs.ml_prediction_savings / costs.total_cost_usd) * 100
-        if ml_savings_percentage < 40:
-            recommendations.append({
-                'type': 'info',
-                'title': 'Cost Optimization Opportunity',
-                'message': f'ML predictor is saving {ml_savings_percentage:.0f}% of LLM costs. '
-                          f'Training with more data could increase savings to 60%+.',
-                'priority': 'medium'
-            })
-
-        # Risk trends
-        if risk_trends:
-            latest_trend = risk_trends[-1]
-            critical_percentage = (latest_trend.critical_count / latest_trend.total_contracts * 100) if latest_trend.total_contracts > 0 else 0.0
-
-            if critical_percentage > 10:
-                recommendations.append({
-                    'type': 'warning',
-                    'title': 'High Critical Risk Rate',
-                    'message': f'{critical_percentage:.0f}% of contracts have critical risks. '
-                              f'Review template library and approval workflows.',
-                    'priority': 'high'
-                })
-
-        # Acceptance rate
-        acceptance_metric = headline.get('acceptance_rate')
-        if acceptance_metric and acceptance_metric.value < 85:
-            recommendations.append({
-                'type': 'warning',
-                'title': 'Low Recommendation Acceptance',
-                'message': f'Only {acceptance_metric.value:.0f}% of AI recommendations are accepted. '
-                          f'Consider retraining models or reviewing recommendation quality.',
-                'priority': 'high'
-            })
-
-        # Productivity gains
-        if productivity.total_time_saved_hours < 500:
-            recommendations.append({
-                'type': 'info',
-                'title': 'Increase System Adoption',
-                'message': f'Only {productivity.total_time_saved_hours:.0f} hours saved this period. '
-                          f'Promote system usage to realize more value.',
-                'priority': 'medium'
-            })
-
-        # Default recommendation if all is well
-        if not recommendations:
-            recommendations.append({
-                'type': 'success',
-                'title': 'System Performing Well',
-                'message': 'All metrics are within expected ranges. Continue current usage patterns.',
-                'priority': 'low'
-            })
-
-        return recommendations
+        recs.append({
+            'type': 'info',
+            'title': 'Экономический эффект пока не измерен',
+            'message': 'Для расчёта экономии, принятия рекомендаций и окупаемости нужны фактические '
+                       'затраты времени, расходы и решения по рекомендациям. Данных пока нет.',
+            'priority': 'low',
+        })
+        return recs
 
     def export_analytics_report(
         self,
@@ -740,15 +539,21 @@ class AnalyticsService:
         Returns:
             File path to generated report
         """
+        if format not in ('json', 'csv', 'pdf'):
+            raise ValueError("Unsupported analytics export format")
         dashboard_data = self.get_dashboard_summary(user_id, period_days)
+        # A concurrent export must never overwrite another user's report.
+        fd, filepath = tempfile.mkstemp(prefix="analytics_report_", suffix=f".{format}")
+        os.close(fd)
+        try:
+            self._write_report(filepath, format, dashboard_data)
+        except Exception:
+            os.unlink(filepath)
+            raise
+        logger.info("Analytics report generated")
+        return filepath
 
-        output_dir = "reports/analytics"
-        os.makedirs(output_dir, exist_ok=True)
-
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"analytics_report_{timestamp}.{format}"
-        filepath = os.path.join(output_dir, filename)
-
+    def _write_report(self, filepath: str, format: str, dashboard_data: Dict):
         if format == 'json':
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(dashboard_data, f, indent=2, ensure_ascii=False, default=str)
@@ -764,7 +569,7 @@ class AnalyticsService:
                 for metric in dashboard_data['headline_metrics'].values():
                     writer.writerow([
                         metric['name'],
-                        metric['value'],
+                        metric['value'] if metric['value'] is not None else 'N/A',
                         metric['unit'],
                         metric.get('trend'),
                         metric.get('trend_percentage')
@@ -826,7 +631,7 @@ class AnalyticsService:
                 trend_text = f"{metric.get('trend_percentage', 0):+.1f}%" if metric.get('trend_percentage') else 'N/A'
                 metrics_data.append([
                     metric['name'],
-                    str(metric['value']),
+                    str(metric['value']) if metric['value'] is not None else 'N/A',
                     metric['unit'],
                     trend_text
                 ])
@@ -913,11 +718,15 @@ class AnalyticsService:
                 story.append(Paragraph("Cost Analysis", heading_style))
                 cost_data = dashboard_data['cost_analysis']
 
+                def display_cost(key, fmt):
+                    value = cost_data.get(key)
+                    return fmt.format(value) if value is not None else 'N/A'
+
                 cost_info = [
-                    ['Total LLM Cost', f"${cost_data.get('total_cost', 0):.2f}"],
-                    ['Total Tokens Used', f"{cost_data.get('total_tokens', 0):,}"],
-                    ['Average Cost per Contract', f"${cost_data.get('cost_per_contract', 0):.2f}"],
-                    ['Cost Saved', f"${cost_data.get('cost_saved', 0):.2f}"],
+                    ['Total LLM Cost', display_cost('total_cost_usd', '${:.2f}')],
+                    ['Total Tokens Used', display_cost('tokens_used', '{:,}')],
+                    ['Average Cost per Contract', display_cost('cost_per_contract', '${:.2f}')],
+                    ['ML Prediction Savings', display_cost('ml_prediction_savings', '${:.2f}')],
                 ]
 
                 cost_table = Table(cost_info, colWidths=[4*inch, 2.5*inch])
@@ -954,9 +763,6 @@ class AnalyticsService:
             # Build PDF
             doc.build(story)
             logger.info(f"✅ PDF report generated successfully: {filepath}")
-
-        logger.info(f"📄 Analytics report exported: {filepath}")
-        return filepath
 
     def track_metric(
         self,
@@ -1023,7 +829,9 @@ _analytics_instance = None
 
 
 def get_analytics_service(db_session=None) -> AnalyticsService:
-    """Get singleton analytics service instance"""
+    """Use the current request session; keep singleton only without a DB."""
+    if db_session is not None:
+        return AnalyticsService(db_session, load_history=False)
     global _analytics_instance
     if _analytics_instance is None:
         _analytics_instance = AnalyticsService(db_session)

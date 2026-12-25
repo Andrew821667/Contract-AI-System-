@@ -199,7 +199,8 @@ export interface DashboardData {
   period: { start: string; end: string; days: number };
   headline_metrics: Record<string, {
     name: string;
-    value: number;
+    value: number | null;
+    basis?: 'recorded' | 'derived' | 'unavailable';
     unit: string;
     metric_type: string;
     timestamp: string;
@@ -214,25 +215,26 @@ export interface DashboardData {
     medium_count: number;
     low_count: number;
     total_contracts: number;
-    average_risk_score: number;
+    average_risk_score: number | null;
   }>;
   cost_analysis: {
     period_start: string;
     period_end: string;
-    total_cost_usd: number;
-    llm_calls: number;
-    tokens_used: number;
-    cost_per_contract: number;
-    ml_prediction_savings: number;
-    estimated_monthly_cost: number;
+    total_cost_usd: number | null;
+    llm_calls: number | null;
+    tokens_used: number | null;
+    cost_per_contract: number | null;
+    ml_prediction_savings: number | null;
+    estimated_monthly_cost: number | null;
+    basis?: 'unavailable';
   };
   productivity: {
-    contracts_analyzed: number;
-    total_time_saved_hours: number;
-    average_analysis_time_seconds: number;
-    automated_tasks: number;
-    manual_tasks_prevented: number;
-    roi_multiplier: number;
+    contracts_analyzed: number | null;
+    total_time_saved_hours: number | null;
+    average_analysis_time_seconds: number | null;
+    automated_tasks: number | null;
+    manual_tasks_prevented: number | null;
+    roi_multiplier: number | null;
   };
   top_risks: Array<{
     risk_type: string;

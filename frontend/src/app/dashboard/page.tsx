@@ -7,7 +7,8 @@ import { motion } from 'framer-motion'
 import api, { User, DashboardData, ModelStatus, PersonalStats } from '@/services/api'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '@/stores/authStore'
-import { getUserRole, getRolePermissions, getRoleColor, getRoleLabel } from '@/utils/roles'
+import { useAuthGuard } from '@/hooks/useAuthGuard'
+import { getRolePermissions, getRoleColor, getRoleLabel, type UserRole } from '@/utils/roles'
 import ChangePasswordModal from '@/components/ChangePasswordModal'
 import DemoModelNotice from '@/components/DemoModelNotice'
 import AppLayout from '@/components/AppLayout'
@@ -51,12 +52,45 @@ const RISK_COLORS: Record<string, string> = {
 
 const PIE_COLORS = ['#3B82F6', '#8B5CF6', '#EC4899', '#F97316', '#22C55E', '#06B6D4']
 
+const METRIC_LABELS: Record<string, [string, string]> = {
+  total_contracts: ['Договоры с завершённым анализом', ''],
+  time_saved: ['Экономия времени', 'ч'],
+  cost_saved: ['Экономия средств', 'USD'],
+  total_risks: ['Зафиксированные риски', ''],
+  average_risk_score: ['Условная тяжесть рисков (0–100)', 'балл'],
+  acceptance_rate: ['Принятие рекомендаций', '%'],
+}
+const RISK_LABELS: Record<string, string> = {
+  financial: 'Финансовые', legal: 'Правовые', operational: 'Операционные',
+  reputational: 'Репутационные', general: 'Общие', other: 'Прочие',
+}
+
+function quotaPercent(used: number | null, limit: number | null) {
+  return used !== null && limit !== null && limit > 0 ? (used / limit) * 100 : null
+}
+
+
 export default function DashboardPage() {
+  const { isReady } = useAuthGuard()
+  const authUser = useAuthStore(state => state.user)
+  const token = useAuthStore(state => state.accessToken)
+  if (!isReady || !authUser?.id || !token) return null
+  // Remount the dashboard on identity change; no previous user's state survives.
+  return <DashboardContent key={authUser.id} ownerId={authUser.id} />
+}
+
+function DashboardContent({ ownerId }: { ownerId: string }) {
   const router = useRouter()
-  const [user, setUser] = useState<User | null>(null)
+  const authUser = useAuthStore(state => state.user)
+  const ensureOwner = async <T,>(load: () => Promise<T>): Promise<T> => {
+    if (useAuthStore.getState().user?.id !== ownerId) throw new Error('Сессия изменена')
+    const data = await load()
+    if (useAuthStore.getState().user?.id !== ownerId) throw new Error('Сессия изменена')
+    return data
+  }
   const [showWelcome, setShowWelcome] = useState(false)
   const [showPasswordChange, setShowPasswordChange] = useState(false)
-  const userRole = getUserRole()
+  const userRole = (authUser?.role || 'demo') as UserRole
   const permissions = getRolePermissions(userRole)
   const roleColor = getRoleColor(userRole)
   const roleLabel = getRoleLabel(userRole)
@@ -84,43 +118,44 @@ export default function DashboardPage() {
 
   // Fetch current user
   const { data: userData, isLoading: userLoading } = useQuery({
-    queryKey: ['currentUser'],
-    queryFn: async () => {
+    queryKey: ['dashboard', ownerId, 'currentUser'],
+    queryFn: () => ensureOwner(async () => {
       const user = await api.getCurrentUser()
-      setUser(user)
+      if (user.id !== ownerId) throw new Error('Сессия изменена')
       return user
-    }
+    }),
   })
+  const user = userData?.id === ownerId ? userData : null
 
   // Fetch recent contracts
   const { data: contractsData, isLoading: contractsLoading } = useQuery({
-    queryKey: ['contracts', 'recent'],
+    queryKey: ['dashboard', ownerId, 'recentContracts'],
     queryFn: async () => {
-      const data = await api.listContracts({ page: 1, limit: 5 })
+      const data = await ensureOwner(() => api.listContracts({ page: 1, limit: 5 }))
       return data
     }
   })
 
   // Fetch dashboard analytics
   const { data: dashboardData, isLoading: dashboardLoading } = useQuery<DashboardData>({
-    queryKey: ['dashboard', 'analytics'],
-    queryFn: () => api.getDashboard(30),
+    queryKey: ['dashboard', ownerId, 'analytics'],
+    queryFn: () => ensureOwner(() => api.getDashboard(30)),
     retry: 1,
     staleTime: 60000,
   })
 
   // Fetch personal stats
   const { data: personalStats } = useQuery<PersonalStats>({
-    queryKey: ['analytics', 'personal'],
-    queryFn: () => api.getPersonalStats(),
+    queryKey: ['dashboard', ownerId, 'personal'],
+    queryFn: () => ensureOwner(() => api.getPersonalStats()),
     retry: 1,
     staleTime: 60000,
   })
 
   // Fetch ML model status
   const { data: mlStatus } = useQuery<ModelStatus>({
-    queryKey: ['ml', 'model-status'],
-    queryFn: () => api.getModelStatus(),
+    queryKey: ['dashboard', ownerId, 'model-status'],
+    queryFn: () => ensureOwner(() => api.getModelStatus()),
     retry: 1,
     staleTime: 120000,
   })
@@ -147,14 +182,16 @@ export default function DashboardPage() {
   }
 
   const usesExtendedContractQuota = user?.contract_quota_period === 'month' || user?.contract_quota_period === 'demo'
-  const contractQuotaUsed = usesExtendedContractQuota ? (user?.contracts_month || 0) : (user?.contracts_today || 0)
-  const contractQuotaLimit = usesExtendedContractQuota ? (user?.max_contracts_per_month || 3) : (user?.max_contracts_per_day || 1)
+  const contractQuotaUsed = (usesExtendedContractQuota ? user?.contracts_month : user?.contracts_today) ?? null
+  const contractQuotaLimit = (usesExtendedContractQuota ? user?.max_contracts_per_month : user?.max_contracts_per_day) ?? null
   const contractQuotaLabel = user?.contract_quota_period === 'demo' ? 'Договоры в демо' : user?.contract_quota_period === 'month' ? 'Договоры за месяц' : 'Договоры сегодня'
-  const contractsUsagePercent = (contractQuotaUsed / contractQuotaLimit) * 100
-  const llmUsagePercent = ((user?.llm_requests_today || 0) / (user?.max_llm_requests_per_day || 1)) * 100
+  const contractsUsagePercent = quotaPercent(contractQuotaUsed, contractQuotaLimit)
+  const llmUsagePercent = quotaPercent(user?.llm_requests_today ?? null, user?.max_llm_requests_per_day ?? null)
 
   // Prepare chart data
-  const riskTrendData = (dashboardData?.risk_trends || []).map(t => ({
+  // Do not display legacy unverified responses during a rolling release.
+  const analyticsVerified = dashboardData?.headline_metrics?.total_contracts?.basis != null
+  const riskTrendData = (analyticsVerified ? dashboardData?.risk_trends || [] : []).map(t => ({
     date: new Date(t.date).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
     critical: t.critical_count,
     high: t.high_count,
@@ -162,15 +199,15 @@ export default function DashboardPage() {
     low: t.low_count,
   }))
 
-  const riskDistributionData = (dashboardData?.risk_distribution || []).map(d => ({
-    name: d.category,
+  const riskDistributionData = (analyticsVerified ? dashboardData?.risk_distribution || [] : []).filter(d => d.count > 0).map(d => ({
+    name: RISK_LABELS[d.category.toLowerCase()] ?? d.category,
     value: d.count,
   }))
 
-  const headlineMetrics = dashboardData?.headline_metrics || {}
+  const headlineMetrics = analyticsVerified ? dashboardData?.headline_metrics || {} : {}
 
   return (
-    <AppLayout title="Дашборд">
+    <AppLayout title="Дашборд" userOverride={user}>
 
       {/* Welcome Modal */}
       {showWelcome && (
@@ -231,7 +268,7 @@ export default function DashboardPage() {
               <div className="p-4 bg-stone-50 rounded-xl text-center">
                 <p className="text-sm text-stone-600 mb-1">Лимит договоров</p>
                 <p className="text-2xl font-bold text-stone-800">
-                  {permissions.maxContractsPerDay === -1 ? '∞' : contractQuotaLimit}
+                  {contractQuotaLimit ?? '—'}
                 </p>
                 <p className="text-xs text-stone-500">{user?.contract_quota_period === 'demo' ? 'за демо' : user?.contract_quota_period === 'month' ? 'в месяц' : 'в день'}</p>
               </div>
@@ -279,8 +316,8 @@ export default function DashboardPage() {
                   <div>
                     <p className="text-sm font-semibold text-gray-600 mb-1">{contractQuotaLabel}</p>
                     <p className="text-4xl font-bold text-primary-700">
-                      {contractQuotaUsed}
-                      <span className="text-lg text-gray-400 font-normal"> / {contractQuotaLimit}</span>
+                      {contractQuotaUsed ?? '—'}
+                      <span className="text-lg text-gray-400 font-normal"> / {contractQuotaLimit ?? '—'}</span>
                     </p>
                   </div>
                   <motion.div
@@ -298,12 +335,12 @@ export default function DashboardPage() {
                 <div className="relative h-3 bg-gray-100 rounded-full overflow-hidden">
                   <motion.div
                     initial={{ width: 0 }}
-                    animate={{ width: `${contractsUsagePercent}%` }}
+                    animate={{ width: `${Math.min(contractsUsagePercent ?? 0, 100)}%` }}
                     transition={{ duration: 1, delay: 0.5 }}
                     className="absolute inset-y-0 left-0 bg-primary-600 rounded-full"
                   />
                 </div>
-                <p className="text-xs text-gray-500 mt-2">Использовано {contractsUsagePercent.toFixed(0)}%</p>
+                <p className="text-xs text-gray-500 mt-2">{contractsUsagePercent !== null ? `Использовано ${contractsUsagePercent.toFixed(0)}%` : 'Лимит не получен'}</p>
               </div>
             </div>
           </motion.div>
@@ -316,8 +353,8 @@ export default function DashboardPage() {
                   <div>
                     <p className="text-sm font-semibold text-gray-600 mb-1">{user?.llm_quota_period === 'demo' ? 'AI-запросы в демо' : 'AI-запросы сегодня'}</p>
                     <p className="text-4xl font-bold text-stone-800">
-                      {user?.llm_requests_today || 0}
-                      <span className="text-lg text-gray-400 font-normal"> / {user?.max_llm_requests_per_day}</span>
+                      {user?.llm_requests_today ?? '—'}
+                      <span className="text-lg text-gray-400 font-normal"> / {user?.max_llm_requests_per_day ?? '—'}</span>
                     </p>
                   </div>
                   <motion.div
@@ -335,12 +372,12 @@ export default function DashboardPage() {
                 <div className="relative h-3 bg-gray-100 rounded-full overflow-hidden">
                   <motion.div
                     initial={{ width: 0 }}
-                    animate={{ width: `${llmUsagePercent}%` }}
+                    animate={{ width: `${Math.min(llmUsagePercent ?? 0, 100)}%` }}
                     transition={{ duration: 1, delay: 0.7 }}
                     className="absolute inset-y-0 left-0 bg-stone-600 rounded-full"
                   />
                 </div>
-                <p className="text-xs text-gray-500 mt-2">Использовано {llmUsagePercent.toFixed(0)}%</p>
+                <p className="text-xs text-gray-500 mt-2">{llmUsagePercent !== null ? `Использовано ${llmUsagePercent.toFixed(0)}%` : 'Лимит не получен'}</p>
               </div>
             </div>
           </motion.div>
@@ -408,7 +445,7 @@ export default function DashboardPage() {
                   <span className="px-2 py-1 bg-yellow-100 text-yellow-700 rounded-lg font-semibold">{personalStats.risks_by_severity.medium}</span>
                   <span className="px-2 py-1 bg-green-100 text-green-700 rounded-lg font-semibold">{personalStats.risks_by_severity.low}</span>
                 </div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">По severity</p>
+                <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">По тяжести</p>
               </div>
             </div>
           </motion.div>
@@ -492,14 +529,15 @@ export default function DashboardPage() {
         )}
 
         {/* Analytics Section — Data loaded */}
-        {!dashboardLoading && dashboardData && (
+        {!dashboardLoading && dashboardData && analyticsVerified && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.4 }}
             className="mb-8"
           >
-            <h2 className="text-2xl font-bold text-stone-800 mb-6">Аналитика</h2>
+            <h2 className="text-2xl font-bold text-stone-800 mb-2">Аналитика за {dashboardData.period.days} дней</h2>
+            <p className="text-sm text-gray-500 mb-6">Фактические данные ваших документов. Неизмеренные показатели отмечены отдельно.</p>
 
             {/* Headline Metrics */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
@@ -511,20 +549,26 @@ export default function DashboardPage() {
                   transition={{ delay: 0.5 + idx * 0.05 }}
                   className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100"
                 >
-                  <p className="text-sm text-gray-500 mb-1">{metric.name}</p>
+                  <p className="text-sm text-gray-500 mb-1">{METRIC_LABELS[key]?.[0] ?? metric.name}</p>
                   <div className="flex items-end gap-2">
                     <span className="text-3xl font-bold text-stone-800">
-                      {metric.unit === 'USD' ? `$${metric.value.toLocaleString()}` : metric.value.toLocaleString()}
+                      {metric.basis === 'unavailable' || metric.value == null ? '—' : metric.value.toLocaleString('ru-RU')}
                     </span>
-                    <span className="text-sm text-gray-400 mb-1">{metric.unit !== 'USD' ? metric.unit : ''}</span>
+                    <span className="text-sm text-gray-400 mb-1">{metric.value != null && metric.basis !== 'unavailable' ? METRIC_LABELS[key]?.[1] ?? '' : ''}</span>
                   </div>
+                  {metric.basis === 'unavailable' && (
+                    <p className="mt-2 text-xs text-gray-500">Нет измеренных данных</p>
+                  )}
+                  {metric.basis === 'derived' && (
+                    <p className="mt-2 text-xs text-gray-500">Расчётная оценка по тяжести: 100/75/50/25/10, не вероятность ущерба.</p>
+                  )}
                   {metric.trend && metric.trend_percentage != null && metric.trend_percentage > 0 && (
                     <div className={`mt-2 text-sm font-medium ${
                       metric.trend === 'up' ? 'text-green-600' :
                       metric.trend === 'down' ? 'text-red-500' : 'text-gray-500'
                     }`}>
                       {metric.trend === 'up' ? '↑' : metric.trend === 'down' ? '↓' : '→'}{' '}
-                      {metric.trend_percentage.toFixed(1)}% vs прошлый период
+                      {metric.trend_percentage.toFixed(1)}% к прошлому периоду
                     </div>
                   )}
                 </motion.div>
@@ -671,6 +715,13 @@ export default function DashboardPage() {
               </div>
             )}
           </motion.div>
+        )}
+
+        {!dashboardLoading && !analyticsVerified && (
+          <div className="card-modern mb-8 p-5">
+            <h2 className="text-xl font-bold text-stone-800">Аналитика</h2>
+            <p className="text-sm text-gray-500 mt-2">Проверенные данные аналитики сейчас недоступны.</p>
+          </div>
         )}
 
         {/* Recent Contracts */}
