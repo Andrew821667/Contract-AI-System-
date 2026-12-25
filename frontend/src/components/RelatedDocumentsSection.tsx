@@ -20,6 +20,7 @@ import Badge from '@/components/ui/Badge'
 import CounterpartyAutocomplete from '@/components/CounterpartyAutocomplete'
 import ContractAutocomplete from '@/components/ContractAutocomplete'
 import VerificationReportView from '@/components/VerificationReportView'
+import EffectiveTermsSection from '@/components/EffectiveTermsSection'
 
 interface Props {
   contractId: string
@@ -207,6 +208,8 @@ export default function RelatedDocumentsSection({ contractId }: Props) {
           </Button>
         </div>
       </div>
+
+      <EffectiveTermsSection key={contractId} contractId={contractId} />
 
       {/* Parents */}
       {hasParents && (

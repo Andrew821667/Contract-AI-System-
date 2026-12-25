@@ -77,7 +77,7 @@ def test_db(tmp_path):
 
 if _FULL_APP_AVAILABLE:
     @pytest.fixture()
-    def client(test_db):
+    def client(test_db, monkeypatch):
         """FastAPI TestClient with overridden DB dependency (closure — no globals)."""
         # Capture the session factory bound to THIS test's engine via closure.
         # Safe for parallel test runs (pytest-xdist) since there are no module globals.
@@ -94,6 +94,12 @@ if _FULL_APP_AVAILABLE:
         app.dependency_overrides[get_db_database] = _get_test_db
         app.dependency_overrides[get_db_models] = _get_test_db
         app.dependency_overrides[get_async_db] = _get_test_db
+        # Login opens a separate thread-local session rather than the request dependency.
+        from src.api.auth import routes as auth_routes
+        from src.api.websocket import routes as ws_routes
+        factory = sessionmaker(bind=bound_engine)
+        monkeypatch.setattr(auth_routes, "SessionLocal", factory)
+        monkeypatch.setattr(ws_routes, "SessionLocal", factory)
         _clear_rate_limit_buckets(app)
         _flush_redis_rate_limits()
         with TestClient(app) as c:

@@ -27,6 +27,7 @@ from src.services.quota_service import get_llm_quota
 from src.services.digital_service import DigitalContractService
 from src.services.clause_library_service import ClauseLibraryService
 from src.services.clause_extractor import ClauseExtractor
+from src.services.analysis_evidence import save_snapshot
 from src.utils.xml_security import parse_xml_safely
 from config.settings import settings
 from src.api.dependencies import get_current_user, get_contract_with_access_sync
@@ -321,14 +322,12 @@ def _analyze_contract_sync(
                 contract.contract_type = detected_contract_type
                 db.commit()
 
+            xml_content = parsed_xml if isinstance(parsed_xml, str) else str(parsed_xml)
+            clauses = []
+            analyses = result.data.get('clause_analyses', []) if isinstance(result.data, dict) else []
             try:
-                xml_content = parsed_xml if isinstance(parsed_xml, str) else str(parsed_xml)
                 extractor = ClauseExtractor()
                 clauses = extractor.extract_clauses(xml_content)
-
-                analyses = []
-                if result.data and isinstance(result.data, dict):
-                    analyses = result.data.get('clause_analyses', [])
 
                 if clauses:
                     clause_service = ClauseLibraryService(db)
@@ -336,6 +335,15 @@ def _analyze_contract_sync(
                     logger.info(f"Contract {contract_id}: {len(clauses)} clauses saved to library")
             except Exception as clause_err:
                 logger.warning(f"Auto clause extraction failed for {contract_id}: {clause_err}")
+
+            # Evidence is tied to this result, never to the mutable clause library.
+            try:
+                if isinstance(result.data, dict) and result.data.get('analysis_id'):
+                    save_snapshot(db, contract_id, result.data['analysis_id'], xml_content,
+                                  clauses, analyses, result.data.get('full_text_analysis'))
+            except Exception as evidence_err:
+                db.rollback()
+                logger.warning(f"Analysis evidence capture failed for {contract_id}: {evidence_err}")
 
             # Post-analysis enrichment: RAG index + Graph-RAG + Digitalize run in parallel.
             # Each DB-dependent task opens its own session (SQLAlchemy sessions are not thread-safe).

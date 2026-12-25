@@ -178,3 +178,15 @@ def test_prompts_require_checking_independent_character_of_linked_agreement():
     assert expected_phrase in batch_prompt.lower()
     assert expected_phrase in detailed_prompt.lower()
     assert expected_phrase in recommendations_prompt.lower()
+
+
+def test_actual_expiry_and_future_date_are_not_filtered():
+    assert not should_ignore_future_date_risk('Срок действия истёк 01.03.2026.', '2026-04-02')
+    assert not should_ignore_future_date_risk('Недействительность из-за даты в будущем 05.04.2026', '2026-04-02')
+    assert not should_ignore_future_date_risk('Недействительность из-за даты в будущем, дата не указана', '2026-04-02')
+
+
+def test_signature_filter_preserves_bank_details_in_signatures_section():
+    assert not should_ignore_required_field({
+        'title': 'Реквизиты и подписи сторон', 'snippet': 'Расчетный счет __________',
+    })

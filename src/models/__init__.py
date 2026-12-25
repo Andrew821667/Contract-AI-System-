@@ -15,6 +15,7 @@ from .ml_feedback_models import RiskPredictionFeedback, ModelTrainingBatch
 from .digital_models import DigitalContract
 from .clause_models import ExtractedClause
 from .condition_models import CompanyCondition
+from .obligation_models import ContractObligation
 from .counterparty_models import Counterparty
 from .contract_relations_models import (
     ContractParty,
@@ -82,6 +83,7 @@ __all__ = [
     "ExtractedClause",
     # Company conditions models
     "CompanyCondition",
+    "ContractObligation",
     # Counterparty models
     "Counterparty",
     # Contract relations

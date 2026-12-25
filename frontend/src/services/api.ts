@@ -6,6 +6,11 @@
 
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { toast } from 'react-hot-toast';
+import type { EffectiveTermsRequest, EffectiveTermsResult } from './effectiveTerms';
+import type { AnalysisEvidenceReport } from './analysisEvidenceTypes';
+import type { ContractObligation, DueObligationList, ObligationConfirm, ObligationList,
+  ObligationSuggestions, ObligationUpdate } from './obligations.types';
+import type { MatrixDraft, MatrixView } from './negotiationMatrixTypes';
 
 // Types — re-exported from api.types.ts for backward compatibility
 export * from './api.types';
@@ -496,6 +501,34 @@ class APIClient {
     return response.data;
   }
 
+  async getAnalysisEvidence(contractId: string, analysisId: string): Promise<AnalysisEvidenceReport> {
+    const response = await this.client.get<AnalysisEvidenceReport>(
+      `/api/v1/contracts/${contractId}/analysis-evidence`,
+      { params: { analysis_id: analysisId } }
+    );
+    return response.data;
+  }
+
+  async listContractObligations(contractId: string): Promise<ObligationList> {
+    return (await this.client.get<ObligationList>(`/api/v1/contracts/${contractId}/obligations`)).data;
+  }
+
+  async suggestContractObligations(contractId: string): Promise<ObligationSuggestions> {
+    return (await this.client.post<ObligationSuggestions>(`/api/v1/contracts/${contractId}/obligations/extract`)).data;
+  }
+
+  async confirmContractObligation(contractId: string, data: ObligationConfirm): Promise<ContractObligation> {
+    return (await this.client.post<ContractObligation>(`/api/v1/contracts/${contractId}/obligations`, data)).data;
+  }
+
+  async updateContractObligation(contractId: string, id: string, data: ObligationUpdate): Promise<ContractObligation> {
+    return (await this.client.patch<ContractObligation>(`/api/v1/contracts/${contractId}/obligations/${id}`, data)).data;
+  }
+
+  async listDueObligations(offset = 0): Promise<DueObligationList> {
+    return (await this.client.get<DueObligationList>('/api/v1/contracts/obligations/due', { params: { offset } })).data;
+  }
+
   async setRecommendationDecision(
     contractId: string,
     recommendationId: number,
@@ -904,6 +937,13 @@ class APIClient {
     return response.data;
   }
 
+  async getEffectiveTerms(contractId: string, data: EffectiveTermsRequest): Promise<EffectiveTermsResult> {
+    const response = await this.client.post<EffectiveTermsResult>(
+      `/api/v1/contracts/${contractId}/effective-terms`, data
+    );
+    return response.data;
+  }
+
   async linkContractParent(
     contractId: string,
     data: ContractRelationCreate
@@ -1155,6 +1195,23 @@ class APIClient {
   }
 
   // ==================== Negotiations (v2) ====================
+
+  async getNegotiationMatrix(documentId: string): Promise<MatrixView> {
+    const response = await this.client.get<MatrixView>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}`);
+    return response.data;
+  }
+
+  async saveNegotiationMatrix(documentId: string, draft: MatrixDraft): Promise<MatrixDraft> {
+    const response = await this.client.put<MatrixDraft>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}`, draft);
+    return response.data;
+  }
+
+  async exportNegotiationMatrix(documentId: string, draft: MatrixDraft): Promise<Blob> {
+    const response = await this.client.post<Blob>(`/api/v2/negotiations/matrix/${encodeURIComponent(documentId)}/export`, draft, {
+      responseType: 'blob',
+    });
+    return response.data;
+  }
 
   async startNegotiation(data: {
     document_id: string;

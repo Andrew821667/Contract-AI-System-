@@ -73,7 +73,6 @@ def test_orchestrator_agent():
     try:
         # Stub agents do not make LLM calls, so never inherit a real key here.
         import os
-        os.environ['OPENAI_API_KEY'] = 'test-key-for-stub-agents'
 
         # LLM Gateway using GPT (stub agents don't make real calls)
         llm = LLMGateway(provider="openai")

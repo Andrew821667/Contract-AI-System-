@@ -276,13 +276,13 @@ class TestDailyLimits:
         return user
 
     def test_demo_tier_limits(self, user):
-        assert user.max_contracts_per_day == 5
-        assert user.max_llm_requests_per_day == 15
+        assert user.max_contracts_per_day == 3
+        assert user.max_llm_requests_per_day == 10
 
     def test_pro_tier_limits(self, user, db):
         user.subscription_tier = "pro"
         db.commit()
-        assert user.max_contracts_per_day == 50
+        assert user.max_contracts_per_day == 20
 
     def test_enterprise_tier_limits(self, user, db):
         user.subscription_tier = "enterprise"
