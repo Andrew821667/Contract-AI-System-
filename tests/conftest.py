@@ -96,7 +96,10 @@ if _FULL_APP_AVAILABLE:
         app.dependency_overrides[get_async_db] = _get_test_db
         # Login opens a separate thread-local session rather than the request dependency.
         from src.api.auth import routes as auth_routes
-        monkeypatch.setattr(auth_routes, "SessionLocal", sessionmaker(bind=bound_engine))
+        from src.api.websocket import routes as ws_routes
+        factory = sessionmaker(bind=bound_engine)
+        monkeypatch.setattr(auth_routes, "SessionLocal", factory)
+        monkeypatch.setattr(ws_routes, "SessionLocal", factory)
         _clear_rate_limit_buckets(app)
         _flush_redis_rate_limits()
         with TestClient(app) as c:
